@@ -25,6 +25,7 @@ constexpr unsigned SECONDS = 40, TAIL_SECONDS = 5;
 constexpr double TARGET_RPS = 155.0 / 60.0, TURN = 6.2831853071795864769;
 constexpr double DT = 1.0 / CARRIER_HZ, RADIUS_M = 0.760 / TURN;
 constexpr double KT = 1.5 * (BLDC_NUM_POLES / 2) * BLDC_KE_V_S_PER_RAD_E;
+constexpr auto& initial_gains = motor_config::speed_pi_curve[0];
 static_assert(CARRIER_HZ == 16000 && SYSTICK_HZ == 500 && SLOW_HZ == 100 && CARRIER_HZ % SYSTICK_HZ == 0);
 static_assert(SECTORS == 120 && BLDC_MAX_CURRENT == 45 && BLDC_MIN_CURRENT == -6);
 
@@ -61,7 +62,7 @@ MotorControlParams parameters() {
     p.schedule_speed_pi = motor_config::schedule_speed_pi;
     p.shape_velocity_error = motor_config::velocity_error_band_rps > 0;
     p.measured_speed_lpf_alpha = 0.5f;
-    p.speed_pi = {BLDC_SPEED_CURRENT_KP, BLDC_SPEED_CURRENT_KI, BLDC_MAX_CURRENT, BLDC_MIN_CURRENT,
+    p.speed_pi = {initial_gains.kp, initial_gains.ki, BLDC_MAX_CURRENT, BLDC_MIN_CURRENT,
                   motor_config::speed_integral_max_a, -4, 2};
     return p;
 }
@@ -204,9 +205,9 @@ Metrics run(double mass_kg, FILE* trace) {
             "late mean Hall feedback lost the moving wheel");
     require(PI_HZ == SLOW_HZ || mid_changes > 0, "no intermediate PI command reached the plant");
     motor.getSpeedPiGains(kp, ki);
-    require(kp == 11.f && ki == 3.f, "settled 155 rpm must use running gains");
+    require(kp == 11.f && ki == 3.f, "settled 155 rpm must use the running gains held from 1 RPS up");
     std::printf("%u,%s,%g,%g,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
-                PI_HZ, load, BLDC_SPEED_CURRENT_KP, BLDC_SPEED_CURRENT_KI,
+                PI_HZ, load, initial_gains.kp, initial_gains.ki,
                 m.launch_wheel200, m.launch_feedback200, m.wheel200, m.feedback200, m.hall200, m.wheel10, m.feedback10,
                 m.t90 - m.t10, m.t90, 60 * std::max(0.0, m.max_speed - TARGET_RPS),
                 60 * tail_mean, 60 * (m.tail_max - m.tail_min));

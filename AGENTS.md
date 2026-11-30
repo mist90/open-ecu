@@ -118,8 +118,8 @@ cd STM32G431
     fields and capture hooks. `scooter-fixed` is a 16-kHz MOTOR_1 host fixture;
     `LIBECU_OSC_BUFFER_SIZE=256` exercises a smaller AT capture buffer
 - **Python simulations** in `tests/` (`sim_current.py`, `sim_3phase_current.py`) model current dynamics; they are not firmware tests
-- Hardware testing on the b-g431b-esc1 + BLDC rig via `utility/` scripts
-  (`pll_sweep.py`, `fang_sweep.py`, `capture_osc.py`). **Always leave the drive
+- Hardware testing on the b-g431b-esc1 + BLDC rig uses `utility/bench_motor.py`
+  and `utility/monitor.py`. **Always leave the drive
   in `AT+DMODE=2` with `AT+SPD=0`.**
 - `make test-compile` in `libecu/` validates library builds only
 

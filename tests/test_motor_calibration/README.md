@@ -24,7 +24,10 @@ including negative ties and both limits of signed speed and current.
 
 Related regressions:
 
-* `tests/test_pi_interface/run.sh` checks the positive speed-PI integral cap:
+* `tests/test_pi_interface/run.sh` checks both motors' gain tables and a four-point
+  test curve with two slopes and a plateau: signed feedback, interpolation, endpoint
+  clamping and per-tick integral coefficients in float and fixed. It also checks the
+  positive speed-PI integral cap:
   12 A through 0.125 mechanical rev/s (including reverse motion in the
   commanded-direction frame), then +16 A per rev/s up to the board/motor
   current rail. The JK42 fixture keeps its configured integral limit.
@@ -32,6 +35,7 @@ Related regressions:
   the 20 A default board rail, a 45 A board, lower board limits, both motor
   limits and the independent −6 A braking floor.
 * `tests/test_control/run.sh float|fixed|numeric-fixed` verifies MOTOR_1's
-  27.5/12 → 11/3 schedule on STM32, including each endpoint of the integral
-  step when the gains change. The [100/500 Hz comparison](../test_speed_pi_rate/README.md)
+  0.125–1 RPS transition and constant 11/3 at higher speeds, including both endpoints
+  of each integral step, live `AT+SPID?` and manual override.
+  The [100/500 Hz comparison](../test_speed_pi_rate/README.md)
   drives the speed controller with the same 100 Hz measured feedback in both runs.

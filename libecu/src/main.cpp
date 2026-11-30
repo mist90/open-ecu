@@ -59,7 +59,8 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     // bulk of the transient without holding the duty for much of a short sector.
     motor_params.current_blanking_cycles = 6;
     motor_params.schedule_speed_pi = libecu::motor_config::schedule_speed_pi;
-    motor_params.speed_pi = {BLDC_SPEED_CURRENT_KP, BLDC_SPEED_CURRENT_KI};
+    constexpr auto startup_gains = libecu::motor_config::speed_pi_curve[0];
+    motor_params.speed_pi = {startup_gains.kp, startup_gains.ki};
     motor_params.speed_pi.integral_max = std::min(board_info.max_drive_current_a,
                                                  libecu::motor_config::speed_integral_max_a);
     motor_params.speed_pi.integral_min = -4.0f;

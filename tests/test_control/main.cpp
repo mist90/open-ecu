@@ -363,15 +363,14 @@ static void testLiveSpeedPiGains() {
 #ifdef MOTOR_1
 static void testScheduledSpeedPi() {
     static_assert(motor_config::schedule_speed_pi);
-    static_assert(BLDC_SPEED_CURRENT_KP == 27.5f && BLDC_SPEED_CURRENT_KI == 12.f);
     Pwm pwm;
     Hall hall;
     auto params = makeParams();
     params.schedule_speed_pi = motor_config::schedule_speed_pi;
     params.shape_velocity_error = true;
     params.measured_speed_lpf_alpha = .5f;
-    params.speed_pi.kp = BLDC_SPEED_CURRENT_KP;
-    params.speed_pi.ki = BLDC_SPEED_CURRENT_KI;
+    params.speed_pi.kp = motor_config::speed_pi_curve[0].kp;
+    params.speed_pi.ki = motor_config::speed_pi_curve[0].ki;
     params.speed_pi.kb = 2.f;
     BldcController drive(pwm, hall, params);
     check(drive.initialize(), "scheduled velocity controller initializes");
@@ -398,14 +397,19 @@ static void testScheduledSpeedPi() {
         {0, 2.25f, 0}, {1.25f, .125f, 0}, // Into both actuator rails, then leave them.
         {.5625f, 1.0625f, 0}, {.125f, .625f, 1}, {.5625f, 1.3125f, 1},
         {1, 1.5f, 0}, {.5625f, .125f, -1},
+        {3, 3.75f, 0}, {5, 5.5f, 0}, {5.5f, 6.25f, 0}, {6, 6.5f, 0},
+        {7, 7.75f, 0}, {9, 9.5f, 0}, {6.5f, 7.25f, 0},
+        {-5, .125f, 0}, {-6, .125f, 0}, {-7, .125f, 0}, {-9, .125f, 0},
     };
     constexpr double dt = 1.0 / ActiveTiming::SPEED_PI_HZ;
     double integral = 0, previous_rate = 0, mean = 0;
     for (auto frame : frames) {
         io.out.electrical.current_pi_saturation = frame.inner_saturation;
         sample(frame.speed, frame.target);
-        const double weight = std::clamp((std::abs(frame.speed) - .125) / .875, 0., 1.);
-        const double kp = 27.5 - 16.5 * weight, ki = 12. - 9. * weight;
+        const double speed = std::abs(frame.speed);
+        const double low_ramp = std::clamp((speed - .125) / .875, 0., 1.);
+        const double kp = 27.5 - 16.5 * low_ramp;
+        const double ki = 12. - 9. * low_ramp;
         const double raw = frame.target - frame.speed;
         mean += (raw - mean) / 80;
         const double error = raw - .875 * std::clamp(raw - mean, -.25, .25);
@@ -463,15 +467,21 @@ static void testScheduledSpeedPi() {
     check(io.in.target_current == BldcController::Current{}, "rearm cannot replay a scheduled command");
     fresh();
 
+    sample(6, 6.5f);
+    Console console(drive);
+    check(console.command("AT+SPID?") == "+SPID:11.000,3.000\r\nOK\r\n",
+          "MOTOR_1 holds its running pair above 5 RPS");
     sample(.5625f, 1.0625f);
     const auto before = io.in.target_current;
-    Console console(drive);
+    check(console.command("AT+SPID?") == "+SPID:19.250,7.500\r\nOK\r\n" && drive.getParams().schedule_speed_pi,
+          "AT query reports the interpolated pair without disabling the schedule");
     check(console.command("AT+SPID=13,0") == "OK\r\n" && !drive.getParams().schedule_speed_pi,
           "explicit AT retune replaces the running schedule with constant gains");
     drive.updateSpeedPi();
     check(io.in.target_current == before, "live Kp rebase holds output using the last scheduled pair");
-    sample(1.25f, 1.75f); // Same shaped error, in a different speed band.
-    check(io.in.target_current == before, "new speed sample does not overwrite a manual gain override");
+    sample(7, 7.5f); // Same shaped error, in a different speed band.
+    check(io.in.target_current == before && console.command("AT+SPID?") == "+SPID:13.000,0.000\r\nOK\r\n",
+          "new speed sample does not overwrite a manual gain override");
     drive.stop();
     drive.start();
     sample(0, .5f);

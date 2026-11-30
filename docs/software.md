@@ -31,7 +31,7 @@ Id* = 0, Iq* and measured Id/Iq -> d/q current PIs -> Vd/Vq -> voltage limit -> 
 
 The current loop and PLL run at **20 kHz** on STM32 (`Ts = 50 us`). The
 outer speed PI runs at **1 kHz** by default. Speed measurement and its
-`alpha=0.5` filter, the setpoint ramp, rolling integral limit and foreground
+`alpha=0.5` filter, the setpoint ramp, gain selection, rolling integral limit and foreground
 telemetry stay at **100 Hz**. On a coincident tick the new limits and feedback
 precede a single PI step; between measurements the PI integrates the held
 error and observes the latest saturation. `-DSPEED_PI_HZ=100` selects the
@@ -127,8 +127,6 @@ the rebase. On failure it returns `false` and keeps the previous gains.
 
 | Setting | Value |
 |---|---:|
-| Current-output speed Kp | 27.5 → 11 A / mechanical RPS |
-| Current-output speed Ki | 12 → 3 A / (mechanical RPS * s) |
 | Current output limits | -6 to +20 A on STM32F410 and STM32G431 with MOTOR_1 (motor ceiling +45 A, limited by the board) |
 | Speed-PI integral limits | -4 A to a rolling upper bound: 12 A through 0.125 RPS, then +16 A per RPS up to the current limit |
 | Command ramp | 4 rev/s² at the speed setpoint |
@@ -136,12 +134,23 @@ the rebase. On failure it returns `false` and keeps the previous gains.
 | Measured-speed LPF alpha | 0.5 per 10-ms measurement |
 | Target-speed LPF | Disabled |
 
-The [MOTOR_1 calibration](../libecu/include/motor_config.hpp) uses **27.5/12**
-at or below 0.125 mechanical RPS and **11/3** at or above 1 RPS. It interpolates
-both gains linearly using the magnitude of the filtered speed feedback. The
-100-Hz measurement selects the gains; intermediate PI ticks reuse them.
-The integral is stored in amperes and carries over across gain changes.
-An accepted `AT+SPID` write selects constant gains for the session.
+The [MOTOR_1 gain curve](../libecu/include/motor_config.hpp) is indexed by
+`abs(in.velocity_feedback_rps)`:
+
+| Filtered mechanical speed (RPS) | Kp (A/RPS) | Ki (A/(RPS·s)) |
+|---:|---:|---:|
+| 0.125 | 27.5 | 12 |
+| 1 | 11 | 3 |
+
+Both gains interpolate linearly between points and hold their endpoint values
+outside the table. For example, at either +6 or −6 RPS the pair is **11/3**.
+To change the calibration, list `{kp, ki, upper_rps}` points in strictly increasing
+speed order in `motor_config::speed_pi_curve`. Equal gains at adjacent points
+give a plateau. JK42BLS01 uses one point, `{0.025, 0.025, 0}`, for constant gains.
+The 100-Hz measurement selects the pair; intermediate PI ticks reuse it.
+The integral is stored in amperes and carries over across curve changes.
+An accepted [`AT+SPID`](AT_COMMANDS.md#speed-pi-parameters-atspid) write selects
+constant gains until reboot.
 
 ### How much positive current is available?
 
@@ -642,6 +651,7 @@ Run host checks from `open-ecu/`:
 ```sh
 bash tests/test_hall_monitor/run.sh
 bash tests/test_motor_pll/run.sh
+bash tests/test_pi_interface/run.sh
 bash tests/test_control/run.sh float
 bash tests/test_control/run.sh numeric-fixed
 bash tests/test_control/run.sh scooter-fixed

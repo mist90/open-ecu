@@ -5,7 +5,7 @@
 
 namespace libecu {
 // Both PWM commit conventions use this one kernel. A non-template entry
-// keeps the HW051 deadline build's named SRAM section through GCC LTO.
+// preserves the board-selected SRAM section through GCC LTO.
 LIBECU_DEADLINE_CODE("drive_foc") LIBECU_HOT_LOOP
 void FocAlgorithm::updateDriveStatus(const MotorInput& in, MotorElectricalOutput& out,
                                      Core::Angle angle_steps, Core::PllSpeed speed_steps_s) noexcept {

@@ -15,7 +15,7 @@ persist between calls.
 Setters validate and convert commands before publishing related values in
 one short critical section. Mode transitions may also seed or reset state.
 On STM32, the speed PI runs at 1 kHz by default; filtered mechanical feedback,
-temperature, the setpoint ramp and the rolling integral limit update at 100 Hz.
+temperature, the setpoint ramp, scheduled gains and the rolling integral limit update at 100 Hz.
 
 ## Which signal drives the motor?
 
@@ -35,9 +35,10 @@ at 100 Hz. See the [speed and current cascade](software.md#speed-loop-tuning).
 
 Six-step regulates the conducting shunt; FOC regulates d/q current. `v_d`,
 `v_q` and phase duties are outputs. Reads and writes of the former `AT+EMODE`
-and `AT+DUT` commands return `ERROR`. Changing speed-PI gains preserves its
-output when a live retune is possible; changing current-PI gains resets that
-regulator's history.
+and `AT+DUT` commands return `ERROR`. Moving along the speed-gain curve preserves
+the integral in amperes. A live manual `AT+SPID` change to `Kp` adjusts the integral
+to preserve the last current command at the same error. Changing current-PI gains
+resets that regulator's history.
 
 ## Reading a result
 

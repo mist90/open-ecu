@@ -40,7 +40,9 @@ ADC aperture, protection timing or real wheel response.
 Each mass starts at +0.13 Hall sectors from centre. The fixture runs 20 s launches to 4 RPS,
 with and without a brake pulse at 10–12 s (3 A torque equivalent, about 1.11 N·m). It separately
 preconditions for 140 s before a 3→4 or 5→4 RPS step, or the same brake pulse at constant 4 RPS.
-The light wheel also runs ten 10 s plateaus: 0.5, 1, 2, …, 9 RPS.
+The light wheel also runs ten 10 s plateaus: 0.5, 1, 2, …, 9 RPS. With the production
+gain curve, the sweep checks that the selected pair stays at 11/3 from 1 RPS up and
+that the filtered feedback reaches beyond 7 RPS.
 
 The trace separates model wheel speed, selected PI feedback, monitor/PLL speed and requested,
 FOC-measured and torque-producing `Iq`. The [response budgets](metrics.py) use **model wheel

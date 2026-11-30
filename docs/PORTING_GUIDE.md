@@ -530,5 +530,3 @@ Relevant host suites:
 
 Board-specific wiring and setup are documented in
 [NUCLEO_F410RB_IHM08M1.md](NUCLEO_F410RB_IHM08M1.md).
-The [F410 PWM profiler](../utility/profile_f410_pwm.py) measures the
-ADC/current ISR on a bridge-disabled timing build.

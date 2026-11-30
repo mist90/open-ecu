@@ -100,7 +100,8 @@ MotorControlParams params() {
     p.shape_velocity_error = motor_config::velocity_error_band_rps > 0;
     p.measured_speed_lpf_alpha = .5f;
     p.schedule_speed_pi = motor_config::schedule_speed_pi;
-    p.speed_pi = {BLDC_SPEED_CURRENT_KP, BLDC_SPEED_CURRENT_KI, p.max_current, p.min_current,
+    const auto& initial = motor_config::speed_pi_curve[0];
+    p.speed_pi = {initial.kp, initial.ki, p.max_current, p.min_current,
                   std::min(p.max_current, motor_config::speed_integral_max_a), -4, 2};
     p.foc_current_regulator = motor_config::foc_current_pi;
     p.foc.max_duty_cycle = p.max_duty_cycle;
@@ -164,6 +165,8 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
     const unsigned pre = scene == From3 || scene == From5 || scene == HoldPulse ? 140 * Hz : 0;
     const unsigned length = scene == Sweep ? 100 : 20;
     double last_target = -1;
+    const bool check_curve = scene == Sweep && tuning.schedule_speed_pi;
+    bool saw_high_speed = false;
     for (; tick < pre + length * Hz; ++tick) {
         constexpr double plateaus[] = {.5, 1, 2, 3, 4, 5, 6, 7, 8, 9};
         const double target = scene == Sweep                 ? plateaus[tick / (10 * Hz)]
@@ -188,11 +191,17 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
             if (trace && tick >= pre && tick % (Hz / 500) == 0) {
                 float kp{}, ki{};
                 motor.getSpeedPiGains(kp, ki);
+                const float feedback = numberCast<float>(state.in.velocity_feedback_rps);
+                const float speed = std::abs(feedback);
+                if (check_curve && speed >= 1.f) {
+                    need(kp == 11.f && ki == 3.f, "MOTOR_1 running gains must stay constant from 1 RPS");
+                    saw_high_speed |= speed > 7.f;
+                }
                 std::fprintf(trace, "%g,%.3g,%.3g,%s,%u,%.2f,%.6f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,"
                              "%d,%.7f,%.7f,%.7f,%.7f,%.7f\n",
                              kg, double(tuning.speed_pi.kp), double(tuning.speed_pi.ki), labels[scene],
                              (tick - pre) / (Hz / 500) * 2, target,
-                             load, wheel.n, numberCast<float>(state.in.velocity_feedback_rps),
+                             load, wheel.n, feedback,
                              numberCast<float>(state.in.current_speed_rps),
                              numberCast<float>(state.out.pll.speed_steps_s) / sectors,
                              numberCast<float>(state.in.target_current),
@@ -215,6 +224,7 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
              "unexpected park");
         need(std::isfinite(wheel.n) && std::abs(wheel.n) <= BLDC_MAX_SPEED, "unbounded wheel");
     }
+    if (check_curve) need(saw_high_speed, "filtered wheel feedback did not reach the high-speed test range");
     motor.setDriveMode(DriveMode::NEUTRAL);
     need(!io.enabled && state.in.target_current == ActiveNumericProfile::Current{},
          "park did not clear torque");

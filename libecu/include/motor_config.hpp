@@ -13,8 +13,17 @@
 
 #include "control_calibration.hpp"
 #include "current_loop_tuning.hpp"
+#include <array>
+#include <iterator>
 
 namespace libecu::motor_config {
+
+/** @brief Speed PI gains at an absolute mechanical speed; hold the first and last pair outside the curve. */
+template<class Gain = float, class Speed = float>
+struct SpeedPiPoint {
+    Gain kp, ki;
+    Speed upper_rps;
+};
 
 // The target selects the machine. Each machine has one calibration.
 #ifdef MOTOR_1
@@ -28,10 +37,11 @@ namespace libecu::motor_config {
 // against a reference thermometer - see the NTC note in stm32_adc.cpp.
 #define BLDC_MAX_TEMPERATURE 100.0f
 #define BLDC_INVERTION false
-// Velocity PI at standstill and at 1 mechanical RPS. This calibration follows the motor across ports.
-#define BLDC_SPEED_CURRENT_KP 27.5f
-#define BLDC_SPEED_CURRENT_KI 12.0f
-inline constexpr float running_speed_kp = 11.0f, running_speed_ki = 3.0f;
+// {Kp, Ki, mechanical rev/s}. Interpolate between adjacent points; equal pairs form a plateau.
+inline constexpr SpeedPiPoint<> speed_pi_curve[] = {
+    {27.5f, 12.0f, 0.125f},
+    {11.0f,  3.0f, 1.0f},
+};
 #define BLDC_PLL_KP 50.0f
 #define BLDC_PLL_KI 1250.0f
 // Mechanical velocity PI feedback only. Set to 0 for a stock-PLL comparison build.
@@ -93,9 +103,7 @@ inline constexpr PiParameters foc_current_pi{0.549775f, 516.792f};
 #define BLDC_MAX_ACCELERATION 20.0f
 #define BLDC_MAX_TEMPERATURE 100.0f
 #define BLDC_INVERTION true
-#define BLDC_SPEED_CURRENT_KP 0.025f
-#define BLDC_SPEED_CURRENT_KI 0.025f
-inline constexpr float running_speed_kp = BLDC_SPEED_CURRENT_KP, running_speed_ki = BLDC_SPEED_CURRENT_KI;
+inline constexpr SpeedPiPoint<> speed_pi_curve[] = {{0.025f, 0.025f, 0.0f}};
 inline constexpr CurrentLoopCalibration current_loop{};
 inline constexpr RollingIntegralLimit rolling_integral{};
 inline constexpr float speed_integral_max_a = 12.0f;
@@ -127,21 +135,75 @@ inline constexpr PiParameters foc_current_pi =
     tuneFocCurrentPi({BLDC_L_PHASE_H, BLDC_R_PHASE_OHM, 0, BLDC_ILOOP_BW_HZ});
 #endif
 
-inline constexpr bool schedule_speed_pi =
-    BLDC_SPEED_CURRENT_KP != running_speed_kp || BLDC_SPEED_CURRENT_KI != running_speed_ki;
+inline constexpr bool schedule_speed_pi = std::size(speed_pi_curve) > 1;
 
-/** @brief Interpolate speed gains from the magnitude of filtered mechanical rev/s, in native PI formats. */
-template<class Kernel>
-constexpr typename Kernel::Gains scheduledSpeedGains(typename Kernel::Input feedback) noexcept {
+template<class Kernel, const auto& Curve>
+inline constexpr auto native_speed_pi_curve = [] {
     using Speed = typename Kernel::Input;
     using Gain = typename Kernel::Gain;
-    constexpr auto low = number_v<Speed, 1, 8>, high = number_v<Speed, 1>;
-    constexpr auto kp_slope = divideTo<Gain>(constant<Gain>(BLDC_SPEED_CURRENT_KP - running_speed_kp), high - low);
-    constexpr auto ki_slope = divideTo<Gain>(constant<Gain>(BLDC_SPEED_CURRENT_KI - running_speed_ki), high - low);
-    const auto distance = numericClamp(numericAbs(feedback), low, high) - low;
-    const auto kp = constant<Gain>(BLDC_SPEED_CURRENT_KP) - multiplyTo<Gain>(distance, kp_slope);
-    const auto ki = constant<Gain>(BLDC_SPEED_CURRENT_KI) - multiplyTo<Gain>(distance, ki_slope);
-    return {kp, ki, divideByInteger<typename Kernel::StepGain>(ki, 2u * Kernel::FREQUENCY_HZ)};
+    static_assert(std::size(Curve) > 0, "A speed PI curve must have at least one point");
+    static_assert([] {
+        float previous = -1.0f;
+        for (const auto& p : Curve) {
+            if (!(p.kp >= 0 && p.ki >= 0 && p.upper_rps >= 0 &&
+                  constant<Speed>(p.upper_rps) > constant<Speed>(previous))) return false;
+            previous = p.upper_rps;
+        }
+        return true;
+    }(), "Speed PI gains must be nonnegative and speed breakpoints strictly increasing");
+    std::array<SpeedPiPoint<Gain, Speed>, std::size(Curve)> native{};
+    for (std::size_t i = 0; i < native.size(); ++i) {
+        const auto& p = Curve[i];
+        native[i] = {constant<Gain>(p.kp), constant<Gain>(p.ki), constant<Speed>(p.upper_rps)};
+    }
+    return native;
+}();
+
+/** @brief Interpolate speed gains from the magnitude of filtered mechanical rev/s, in native PI formats. */
+template<class Kernel, const auto& Curve = speed_pi_curve>
+constexpr typename Kernel::Gains scheduledSpeedGains(typename Kernel::Input feedback) noexcept {
+    using Gain = typename Kernel::Gain;
+    constexpr auto& points = native_speed_pi_curve<Kernel, Curve>;
+    const auto sample = [](Gain kp, Gain ki) -> typename Kernel::Gains {
+        return {kp, ki, divideByInteger<typename Kernel::StepGain>(ki, 2u * Kernel::FREQUENCY_HZ)};
+    };
+    const auto speed = numericAbs(feedback);
+    if constexpr (points.size() == 2) {
+        // Preserve the original multiply/round sequence when the slope reaches both endpoints exactly.
+        constexpr auto from = points.front(), to = points.back();
+        constexpr auto width = to.upper_rps - from.upper_rps;
+        constexpr auto kp_slope = divideTo<Gain>(from.kp - to.kp, width);
+        constexpr auto ki_slope = divideTo<Gain>(from.ki - to.ki, width);
+        if constexpr (from.kp - multiplyTo<Gain>(width, kp_slope) == to.kp &&
+                      from.ki - multiplyTo<Gain>(width, ki_slope) == to.ki) {
+            const auto distance = numericClamp(speed, from.upper_rps, to.upper_rps) - from.upper_rps;
+            return sample(from.kp - multiplyTo<Gain>(distance, kp_slope),
+                          from.ki - multiplyTo<Gain>(distance, ki_slope));
+        }
+    }
+
+    auto upper = points.begin();
+    while (upper != &points.back() && speed > upper->upper_rps) ++upper;
+    Gain kp = upper->kp, ki = upper->ki;
+    if (upper != points.begin() && speed < upper->upper_rps) {
+        const auto& lower = *(upper - 1);
+        if constexpr (std::is_same_v<Gain, float>) {
+            const auto part = (speed - lower.upper_rps) / (upper->upper_rps - lower.upper_rps);
+            kp = lower.kp + (kp - lower.kp) * part;
+            ki = lower.ki + (ki - lower.ki) * part;
+        } else {
+            const auto offset = speed.raw() - lower.upper_rps.raw();
+            const auto width = upper->upper_rps.raw() - lower.upper_rps.raw();
+            const auto interpolate = [offset, width](Gain from, Gain to) {
+                // The slope need not fit in Gain; interpolate between the representable endpoints.
+                const auto delta = int64_t(to.raw() - from.raw()) * offset;
+                return Gain::fromRaw(from.raw() + fixed_detail::roundedDivide(delta, width));
+            };
+            kp = interpolate(lower.kp, kp);
+            ki = interpolate(lower.ki, ki);
+        }
+    }
+    return sample(kp, ki);
 }
 
 } // namespace libecu::motor_config

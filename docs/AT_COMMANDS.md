@@ -378,9 +378,11 @@ Set or read the motor rotation direction.
 
 Set or read the speed (outer-loop) PI gains. Its output is current in amperes
 for either electrical algorithm.
-On `MOTOR_1`, the query returns the gains selected from the latest measured
-speed. An accepted write, even of that same pair, selects constant gains for
-the rest of the session. See [MOTOR_1 defaults](software.md#motor_1-defaults).
+On `MOTOR_1`, the query returns the pair selected from filtered wheel speed:
+`19.250,7.500` at 0.5625 mechanical RPS, `11.000,3.000` at 1 RPS and above.
+An accepted write, even of that same pair, selects constant gains across drive
+restarts until reboot. A rejected write keeps the previous selection.
+See [MOTOR_1 defaults](software.md#motor_1-defaults).
 Repeating a setting or changing only `ki` retains the integral and the previous
 error. With velocity control active, a `kp` change compensates the integral to
 preserve the last command at the same error. Normal integration and response to
@@ -635,7 +637,7 @@ Samples stream out as `\r\n`-terminated lines, one per call to `processOscOutput
 
 The last three fields were added with FOC. The first five are unchanged, so a
 consumer that splits on commas and takes what it knows still works —
-`utility/capture_osc.py` accepts either width.
+[`utility/monitor.py`](../utility/monitor.py) accepts either width.
 
 The end of a burst is signaled by an empty data line:
 
