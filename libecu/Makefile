@@ -75,8 +75,7 @@ test-compile: all
 	@echo "Objects: $(OBJECTS)"
 	@echo "Library: $(LIBRARY)"
 
-# Host-side test harnesses live in tests/<name>/ and each carries its own
-# run.sh, so there is no single test target here any more.
+# Run the full host suite from this directory with ../tests/run.sh.
 
 # Show library info
 info:

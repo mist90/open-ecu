@@ -200,8 +200,7 @@ Result simulate(Scene scene, bool use_mtte, FILE* trace, FILE* summary) {
         const double before = plant.omega/TURN;
         if (t==SWITCH) {
             result.entry_n=float(before); result.entry_a=previous.mean_iq;
-            // Keep the original 5% contact loss. Also remove just 1%: at the shared 16 A
-            // entry this adds about 1.5 wheel rev/s², within the 50/1250 PLL's tracking range.
+            // Removing 1% of contact force at the shared 16 A entry adds about 1.5 wheel rev/s².
             // Each patch sets only the synthetic road; neither controller receives the value.
             if (relative_drop) {
                 const double support = scene==FivePercentDrop ? 0.95 : 0.99;
@@ -319,12 +318,12 @@ int main(int argc, char** argv) {
             require(mtte.tail.command_sum/mtte.tail.n>0.5 && mtte.tail.estimated==50,
                     "observer reacquired, positive torque resumes after contact returns");
         }
-        if (s==SharedDrop)
+        if (s==SharedDrop) {
             require(mtte.event.max_acc==pi.event.max_acc,"an unannounced equal-torque loss has the same first peak");
-        if (s==FivePercentDrop)
             require(pi.event.unlocked>0 && mtte.event.unlocked>0 && mtte.event.clipped_before_unlock>0,
-                    "5% loss: MTTE acts on locked data before both arms lose PLL lock");
-        if (s==OnePercentDrop) {
+                    "severe contact loss: MTTE acts on locked data before both arms lose PLL lock");
+        }
+        if (relative_drop) {
             const Window& a=pi.event;
             const Window& b=mtte.event;
             require(a.estimated==a.n && b.estimated==b.n && b.limited>0,"MTTE can act without losing Hall lock");

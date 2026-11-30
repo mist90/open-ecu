@@ -41,6 +41,7 @@ int main() {
     float real_speed = 0.0f;
     uint32_t timestamp_us = 0;
     uint8_t last_hall_step = 0;
+    bool hall_centers_match_angle = true;
 
     // Переменные для логики симуляции аварии
     bool is_hall_completely_dead = false;
@@ -49,7 +50,7 @@ int main() {
     // -------------------------------------------------------------------------
     // СЦЕНАРИИ КОНТРАКТА (Speed convergence assertions)
     // -------------------------------------------------------------------------
-    // S1: At t≈0.1s (2nd Hall edge), PLL speed >= 50% of real speed
+    // S1: Start at the center of sector 0. By t≈0.1s two Hall edges have occurred.
     // S2: At t≈0.5s (mid-acceleration), PLL speed >= 80% of real speed
     // S3: At t≈3.0s (steady-state), |PLL speed - real speed| < 10 steps/sec
     // S4: At t≈6.0s (deceleration), no NaN, no wild oscillation (|PLL| < 2000)
@@ -87,9 +88,9 @@ int main() {
         real_angle = fmodf(real_angle, 6.0f);
         if (real_angle < 0.0f) real_angle += 6.0f;
 
-        // Физическое состояние датчиков Холла (0..5)
-        uint8_t current_hall_step = static_cast<uint8_t>(real_angle);
-        if (current_hall_step > 5) current_hall_step = 5;
+        // A decoded Hall code is the center of a sector. Sector 0 straddles the wrap at six.
+        const uint8_t current_hall_step = static_cast<uint8_t>(std::lround(real_angle) % 6);
+        hall_centers_match_angle &= std::abs(std::remainder(real_angle - current_hall_step, 6.0f)) <= 0.5f;
 
         // 2. ЛОГИКА АВАРИИ ДАТЧИКОВ ХОЛЛА
         bool trigger_hall_update = false;
@@ -141,7 +142,7 @@ int main() {
             last_hall_step = current_hall_step;
         }
 
-        // 3. ОБНОВЛЕНИЕ ТАКТА ФАПЧ (В прерывании ШИМ 40 кГц)
+        // One PLL update per simulated PWM period.
         pll.updateTick();
 
         // Считываем шаг коммутации
@@ -187,6 +188,8 @@ int main() {
         std::cout << std::endl;
     };
 
+    check("Hall sector center is within half a step of the real angle", hall_centers_match_angle,
+          "incorrect Hall sector geometry");
     check("S1: t=0.1s PLL >= 50% real",
           pll_speed_at_01 >= 0.5f * real_speed_at_01,
           ("PLL=" + std::to_string(pll_speed_at_01) + " real=" + std::to_string(real_speed_at_01)).c_str());

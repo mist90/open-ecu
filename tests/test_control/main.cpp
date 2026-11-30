@@ -362,15 +362,16 @@ static void testLiveSpeedPiGains() {
 
 #ifdef MOTOR_1
 static void testScheduledSpeedPi() {
-    static_assert(motor_config::schedule_speed_pi);
+    static_assert(std::size(motor_config::speed_pi_curve) == 2);
+    constexpr auto low = motor_config::speed_pi_curve[0], high = motor_config::speed_pi_curve[1];
     Pwm pwm;
     Hall hall;
     auto params = makeParams();
     params.schedule_speed_pi = motor_config::schedule_speed_pi;
     params.shape_velocity_error = true;
     params.measured_speed_lpf_alpha = .5f;
-    params.speed_pi.kp = motor_config::speed_pi_curve[0].kp;
-    params.speed_pi.ki = motor_config::speed_pi_curve[0].ki;
+    params.speed_pi.kp = low.kp;
+    params.speed_pi.ki = low.ki;
     params.speed_pi.kb = 2.f;
     BldcController drive(pwm, hall, params);
     check(drive.initialize(), "scheduled velocity controller initializes");
@@ -394,7 +395,7 @@ static void testScheduledSpeedPi() {
         {0, .5f, 0}, {.0625f, .8125f, 0}, {.125f, .625f, 0}, {.34375f, 1.09375f, 0},
         {.5625f, 1.0625f, 0}, {1, 1.75f, 0}, {1.25f, 1.75f, 0},
         {-.5625f, .125f, 0}, {-1.25f, .125f, 0}, {-.125f, .375f, 0},
-        {0, 2.25f, 0}, {1.25f, .125f, 0}, // Into both actuator rails, then leave them.
+        {0, 8, 0}, {1.25f, .125f, 0}, // Into both actuator rails, then leave them.
         {.5625f, 1.0625f, 0}, {.125f, .625f, 1}, {.5625f, 1.3125f, 1},
         {1, 1.5f, 0}, {.5625f, .125f, -1},
         {3, 3.75f, 0}, {5, 5.5f, 0}, {5.5f, 6.25f, 0}, {6, 6.5f, 0},
@@ -403,13 +404,14 @@ static void testScheduledSpeedPi() {
     };
     constexpr double dt = 1.0 / ActiveTiming::SPEED_PI_HZ;
     double integral = 0, previous_rate = 0, mean = 0;
+    bool saw_high_rail = false, saw_low_rail = false;
     for (auto frame : frames) {
         io.out.electrical.current_pi_saturation = frame.inner_saturation;
         sample(frame.speed, frame.target);
         const double speed = std::abs(frame.speed);
-        const double low_ramp = std::clamp((speed - .125) / .875, 0., 1.);
-        const double kp = 27.5 - 16.5 * low_ramp;
-        const double ki = 12. - 9. * low_ramp;
+        const double blend = std::clamp((speed - low.upper_rps) / (high.upper_rps - low.upper_rps), 0., 1.);
+        const double kp = low.kp + blend * (high.kp - low.kp);
+        const double ki = low.ki + blend * (high.ki - low.ki);
         const double raw = frame.target - frame.speed;
         mean += (raw - mean) / 80;
         const double error = raw - .875 * std::clamp(raw - mean, -.25, .25);
@@ -420,6 +422,8 @@ static void testScheduledSpeedPi() {
             previous_rate = ki * error;
             const double request = kp * error + integral;
             const double applied = std::clamp(request, -6., 18.);
+            saw_high_rail |= request > 18.;
+            saw_low_rail |= request < -6.;
             integral = std::clamp(integral + 2. * dt * (applied - request), -4., 12.);
             check(std::abs(numberCast<float>(io.in.target_current) - applied) < 8e-6,
                   "scheduled shaped P+I, both trapezoid endpoints and back-calculation match on each PI tick");
@@ -432,10 +436,12 @@ static void testScheduledSpeedPi() {
                       "rejected saturated retune leaves scheduling active");
         }
     }
+    check(saw_high_rail && saw_low_rail, "trace exercises back-calculation on both actuator rails");
     io.out.electrical.current_pi_saturation = 0;
-    const double first = (27.5 + .5 * dt * 12.) * (.5 - .875 * .25);
+    constexpr float fresh_target = 1.f;
+    const double first = (low.kp + .5 * dt * low.ki) * (fresh_target - .875 * .25);
     const auto fresh = [&] {
-        sample(0, .5f);
+        sample(0, fresh_target);
         check(std::abs(numberCast<float>(io.in.target_current) - first) < 2e-6,
               "first active sample has no stale shaped error, integral or trapezoid endpoint");
     };
@@ -450,7 +456,8 @@ static void testScheduledSpeedPi() {
     drive.updateProtectionCap(true);
     const auto derated = io.in.target_current;
     drive.updateSpeedPi();
-    check(numberCast<float>(derated) < first && io.in.target_current == derated,
+    const double reduced = first - 500. / ActiveTiming::SYSTICK_HZ;
+    check(reduced > 0 && std::abs(numberCast<float>(derated) - reduced) < 2e-6 && io.in.target_current == derated,
           "scheduled PI publishes the protection-limited command");
 #endif
     static BldcController* interrupted;
@@ -473,7 +480,7 @@ static void testScheduledSpeedPi() {
           "MOTOR_1 holds its running pair above 5 RPS");
     sample(.5625f, 1.0625f);
     const auto before = io.in.target_current;
-    check(console.command("AT+SPID?") == "+SPID:19.250,7.500\r\nOK\r\n" && drive.getParams().schedule_speed_pi,
+    check(console.command("AT+SPID?") == "+SPID:7.500,1.906\r\nOK\r\n" && drive.getParams().schedule_speed_pi,
           "AT query reports the interpolated pair without disabling the schedule");
     check(console.command("AT+SPID=13,0") == "OK\r\n" && !drive.getParams().schedule_speed_pi,
           "explicit AT retune replaces the running schedule with constant gains");

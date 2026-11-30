@@ -67,14 +67,15 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
     controller.getFocCurrentPi(foc_kp, foc_ki);
     float pll_kp{}, pll_ki{};
     controller.getPllBaseGains(pll_kp, pll_ki);
+    check(pll_kp == 100.f && pll_ki == 5000.f,
+          "shared main installs the physical Hall PLL gains at the selected current-loop frequency");
 #ifdef MOTOR_1
     check(params.num_poles == 40 && !params.useInverseCommTable, "scooter Hall configuration survives");
     check(std::fabs(controller.getFocAngleOffsetDeg() + 60.0f) < 0.001f,
           "scooter FOC alignment remains -60 degrees");
     static_assert(motor_config::schedule_speed_pi);
-    check(params.schedule_speed_pi && speed_kp == 27.5f && speed_ki == 12.f,
+    check(params.schedule_speed_pi && speed_kp == 3.f && speed_ki == .5f,
           "MOTOR_1 boots with the standstill gain pair on every port");
-    check(pll_kp == 50.f && pll_ki == 1250.f, "scooter Hall PLL uses 50/1250");
     check(params.acceleration_rate == 4.f && params.shape_velocity_error,
           "MOTOR_1 boots with a 4 RPS/s command ramp and shaped speed error");
     const float positive_limit = std::min(45.f, board.max_drive_current_a);
@@ -97,7 +98,6 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
           "JK42 model produces the hardware-qualified FOC gains without AT commands");
     check(std::fabs(current_kp - 0.15f) < 0.0001f && std::fabs(current_ki - 200.0f) < 0.002f,
           "JK42 FOC model does not replace the independently tuned six-step PI");
-    check(pll_kp == 100.f && pll_ki == 5000.f, "JK42 keeps its own Hall PLL tuning");
     check(params.acceleration_rate == 20.f && !params.shape_velocity_error,
           "JK42 boots with its own command ramp and unshaped speed error");
     const float positive_limit = std::min(6.f, board.max_drive_current_a);

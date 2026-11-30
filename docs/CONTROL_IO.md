@@ -1,4 +1,4 @@
-# Controller I/O: commands in, sampled results out
+# `BldcController` I/O contract: one current-loop tick, `in` and `out`
 
 `BldcController::io()` returns a read-only reference to one native
 [`MotorIo`](../libecu/include/motor_io.hpp). A control tick reads commands and
@@ -55,6 +55,8 @@ resets that regulator's history.
   bridge reports zero; an incomplete window or unavailable measurement reports
   `INT32_MIN` on both axes. The STM32 AT status and scope use their existing samples.
 - Both STM32 ports call `pwmInterruptHandler()` once per full PWM period.
+  That tick advances the rotor PLL even in `NEUTRAL` while sampling continues.
+  A break can cancel the tick; a cancelled tick cannot re-enable the bridge.
   The board passes `controller.io()` to `captureCurrentSample()` only after
   a successful tick and only if `wantsCurrentSample()` is true. AT records
   the sample there and transmits it later in the foreground.

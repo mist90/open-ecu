@@ -8,7 +8,7 @@ observations and the live inner-loop saturation sign.
 
 Each case requests 155 rpm from rest and holds for 40 s on a free wheel or an 80 kg
 equivalent load. Both use the [production gain curve](../../docs/software.md#motor_1-defaults):
-each launch starts at 27.5/12, and 155 rpm (2.58 RPS) settles on the 11/3 plateau.
+each launch starts at 3/0.5, and 155 rpm (2.58 RPS) settles on the 11/3 plateau.
 The [FOC/PMSM sweep](../test_speed_dynamics/README.md) also checks this pair above 5 RPS.
 The 4 RPS/s ramp applies to the speed reference in all four rate/load combinations.
 A 250 Hz first-order current actuator and integrated mechanics generate Hall events;

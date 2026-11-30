@@ -6,6 +6,7 @@
 #include "../include/bldc_controller.hpp"
 #include "../include/critical_section.hpp"
 #include "../include/motor_config.hpp"
+#include "../include/speed_pi_schedule.hpp"
 #include <algorithm>
 #include <cmath>
 

@@ -144,7 +144,7 @@ Metrics run(double mass_kg, FILE* trace) {
     require(motor.setPllGains(BLDC_PLL_KP, BLDC_PLL_KI) && motor.initialize(), "scooter controller setup");
     float kp, ki;
     motor.getSpeedPiGains(kp, ki);
-    require(kp == 27.5f && ki == 12.f, "wrong standstill speed gains");
+    require(kp == initial_gains.kp && ki == initial_gains.ki, "wrong standstill speed gains");
     motor.start();
     motor.setDriveMode(DriveMode::FORWARD);
     motor.setTargetSpeed(float(TARGET_RPS));

@@ -5,6 +5,7 @@
 #include "pi_float_interface.hpp"
 #include "control_calibration.hpp"
 #include "motor_config.hpp"
+#include "speed_pi_schedule.hpp"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -18,6 +19,9 @@ inline constexpr motor_config::SpeedPiPoint<> test_speed_pi_curve[] = {
 };
 inline constexpr motor_config::SpeedPiPoint<> steep_two_point_curve[] = {
     test_speed_pi_curve[0], test_speed_pi_curve[1],
+};
+inline constexpr motor_config::SpeedPiPoint<> original_two_point_curve[] = {
+    {27.5f, 12, .125f}, {11, 3, 1},
 };
 static int failures = 0;
 static int checks = 0;
@@ -117,12 +121,9 @@ static void speedGainCurve() {
     const auto configured = motor_config::scheduledSpeedGains<Kernel>;
 #ifdef MOTOR_1
     static_assert(std::size(motor_config::speed_pi_curve) == 2);
-    for (float speed : {0.f, .125f}) check_pair(configured, speed, native_gain(27.5f), native_gain(12));
-    check_pair(configured, .25f, number<Gain>(176, 7), number<Gain>(75, 7));
-    check_pair(configured, .5625f, native_gain(19.25f), native_gain(7.5f));
-    // At 5/8 RPS, the original two-point calibration rounds the Kp slope before multiplying by 1/2.
-    // Rounding only the final gain would give 303188261 in Q24, one count higher.
-    check_pair(configured, .625f, number<Gain>(303188260, 1 << 24), number<Gain>(48, 7));
+    check_pair(configured, 0, native_gain(3), native_gain(.5f));
+    check_pair(configured, .125f, native_gain(4), native_gain(.8125f));
+    check_pair(configured, .5f, native_gain(7), native_gain(1.75f));
     for (float speed : {1.f, 5.f, 6.f, 7.f, 12.f, 32768.f})
         check_pair(configured, speed, native_gain(11), native_gain(3));
 #else
@@ -131,6 +132,15 @@ static void speedGainCurve() {
     for (float speed : {0.f, .125f, .5625f, 1.f, 5.f, 6.f, 7.f, 200.f, 32768.f})
         check_pair(configured, speed, native_gain(.025f), native_gain(.025f));
 #endif
+    const auto stock = motor_config::scheduledSpeedGains<Kernel, original_two_point_curve>;
+    for (float speed : {0.f, .125f}) check_pair(stock, speed, native_gain(27.5f), native_gain(12));
+    check_pair(stock, .25f, number<Gain>(176, 7), number<Gain>(75, 7));
+    check_pair(stock, .5625f, native_gain(19.25f), native_gain(7.5f));
+    // At 5/8 RPS, the original two-point calibration rounds the Kp slope before multiplying by 1/2.
+    // Rounding only the final gain would give 303188261 in Q24, one count higher.
+    check_pair(stock, .625f, number<Gain>(303188260, 1 << 24), number<Gain>(48, 7));
+    for (float speed : {1.f, 7.f, 32768.f}) check_pair(stock, speed, native_gain(11), native_gain(3));
+
     const auto four_point = motor_config::scheduledSpeedGains<Kernel, test_speed_pi_curve>;
     for (float speed : {0.f, .125f, .25f}) check_pair(four_point, speed, native_gain(2), native_gain(4));
     check_pair(four_point, .3125f, native_gain(11), native_gain(3.5f));
@@ -179,11 +189,19 @@ static void rollingLoadTrace(float max_iq) {
         const auto v = number<P::Speed>(eighths, 8);
         return pi.updateNativeCapped(v + error, v, sat, ceiling(v));
     };
-    for (int i = 0; i < 1000; ++i) step(0, 0);
+    // At a held error I grows by Ki*error/Hz per tick. Allow one extra full tick for
+    // the initial half trapezoid and one for fixed-point rounding at the boundary.
+    static_assert(initial_speed_pi.ki > 0);
+    constexpr float amps_per_tick = initial_speed_pi.ki * error.toFloat() / decltype(pi)::Kernel::FREQUENCY_HZ;
+    const auto accumulate = [&](int eighths, float rise_a) {
+        const int ticks = int(std::ceil(rise_a / amps_per_tick)) + 2;
+        for (int i = 0; i < ticks; ++i) step(eighths, 0);
+    };
+    accumulate(0, 12.f);
     check(pi.getIntegral() == 12.f, "a stationary speed error cannot earn rolling headroom");
-    for (int i = 0; i < 200; ++i) step(2, 0);
+    accumulate(2, 2.f);
     check(pi.getIntegral() == 14.f, "partial rolling authority");
-    for (int i = 0; i < 3000; ++i) step(40, 0);
+    accumulate(40, max_iq - 14.f);
     check(pi.getIntegral() >= max_iq - proportional && pi.getOutput() == max_iq,
           "sustained rolling demand reaches the actual board/motor command limit");
     step(-1, 1);

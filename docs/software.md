@@ -139,7 +139,7 @@ The [MOTOR_1 gain curve](../libecu/include/motor_config.hpp) is indexed by
 
 | Filtered mechanical speed (RPS) | Kp (A/RPS) | Ki (A/(RPS·s)) |
 |---:|---:|---:|
-| 0.125 | 27.5 | 12 |
+| 0 | 3 | 0.5 |
 | 1 | 11 | 3 |
 
 Both gains interpolate linearly between points and hold their endpoint values
@@ -287,9 +287,10 @@ angle = wrap6(angle + Ts*phase_velocity)
 The shortest difference is formed over a six-step electrical revolution;
 the subsequent clamp limits detector error to half a step. The proportional
 term corrects phase promptly, while the integral estimates sustained speed.
-MOTOR_1 uses `Kp = 50`, `Ki = 1250`, regardless of the outer speed PI.
-Its ideal linear natural frequency is about 5.63 Hz; Hall quantization,
-detector clipping and reseeding modify the actual response.
+`MOTOR_1` uses `Kp = 100 s⁻¹`, `Ki = 5000 s⁻²`, regardless of the outer speed PI.
+The sample period `Ts` above accounts for the carrier frequency. The ideal
+linear natural frequency is about 11.25 Hz; Hall quantization, detector
+clipping and reseeding modify the actual response.
 
 **Reported PLL speed is the integral term.** Angle advancement uses the full
 `Kp*error + integral` result. The mechanical fallback and optional d/q
@@ -674,10 +675,10 @@ fixed path for floating-point helpers.
 The [rolling-wheel torque observer](../libecu/include/mtte_observer.hpp)
 uses synchronized Hall speed and measured q-axis current to bound positive
 PI output. [`test_mtte`](../tests/test_mtte/run.sh) compares a plain PI with the
-same PI plus the observer. In two cases the simulated road loses 5% or 1% of
-its available contact force from identical rolling conditions in each arm. The
-5% loss interrupts PLL lock; at 1% the observer reduces slip while the PLL stays
-locked. The CSVs record slip, transmitted force, lock loss and current limiting
+same PI plus the observer. Matched road patches start from identical rolling
+conditions in each arm. The severe ice patch interrupts PLL lock; with 1% or 5%
+less contact force the observer reduces slip while the PLL stays locked.
+The CSVs record slip, transmitted force, lock loss and current limiting
 before the first loss. The observer is not enabled by either STM32 port.
 
 The [speed-loop characterization](../tests/test_speed_loop/README.md) has its

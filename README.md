@@ -229,7 +229,7 @@ integer operations before starting its synthetic control loop.
 Motor parameters live in [`motor_config.hpp`](libecu/include/motor_config.hpp).
 STM32F410 selects the scooter (`MOTOR_1`); STM32G431 defaults to JK42BLS01 and
 accepts `./build.sh --platform STM32G431 --motor-1` or CMake `-DMOTOR_1=ON`.
-The scooter velocity PI uses **Kp/Ki = 27.5/12** through 0.125 mechanical RPS
+The scooter velocity PI uses **Kp/Ki = 3/0.5** at standstill
 and **11/3** from 1 RPS, interpolating between them using the magnitude of the
 filtered speed feedback. To tune the curve, edit the `{kp, ki, upper_rps}` points
 in `motor_config::speed_pi_curve` in increasing speed order. JK42BLS01 uses a
@@ -237,7 +237,13 @@ single point, **0.025/0.025**, at every speed. Electrical calibration and board
 current limits are independent.
 See [speed-loop tuning](docs/software.md#speed-loop-tuning).
 
-Additional host regressions:
+Run the complete host test suite from `open-ecu/`:
+
+```sh
+./tests/run.sh
+```
+
+Individual host regressions:
 - `tests/test_speed_dynamics/run.sh` — closed-loop PMSM speed steps and external brake pulses
 - `tests/test_hall_period_speed/run.sh` — Hall timing, missed edges, reversals and stale data
 - `tests/test_motor_calibration/run.sh` — current-error curves and FOC response for both motors
@@ -258,10 +264,9 @@ Additional host regressions:
 - `tests/test_control/run.sh float|fixed|numeric-fixed|scooter-fixed` — current-only commands, frame ownership, protection, speed PI and OSC; `scooter-fixed` uses a 16-kHz MOTOR_1 host fixture
 - `tests/test_mtte/run.sh` — rolling-wheel torque observer and traction model, using synthetic data
 
-The C++ host suites live under `tests/` and have standalone `run.sh`
-scripts. For the monitor's connection and waveform tests, run
-`QT_QPA_PLATFORM=offscreen python3 tests/test_monitor/test_monitor.py`
-with its PyQt6, pyqtgraph, pyserial and NumPy dependencies installed.
+The runner also executes the Python monitor tests offscreen. The complete suite
+requires a C++17 host compiler, ARM GNU tools and Python 3 with PyQt6, pyqtgraph,
+pyserial, NumPy, Unicorn and pyelftools.
 
 Manual hardware testing required:
 - Test on b-g431b-esc1 board with BLDC motor

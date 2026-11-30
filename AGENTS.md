@@ -103,8 +103,8 @@ cd STM32G431
 ```
 
 ### Testing
-- **C++ host tests** live in `tests/<name>/`, each with a `run.sh` that compiles
-  the libecu sources natively with g++ and runs them:
+- Run the complete host suite with `./tests/run.sh`. Individual suites live in
+  `tests/<name>/` and can also be run directly:
   - `tests/test_foc/run.sh` — FOC maths and closed-loop behaviour against a
     simulated PMSM (`float` or `fixed`)
   - `tests/test_hall_monitor/run.sh`
@@ -117,7 +117,6 @@ cd STM32G431
     integration, including rejection of removed commands, the `AT+STATUS?` wire
     fields and capture hooks. `scooter-fixed` is a 16-kHz MOTOR_1 host fixture;
     `LIBECU_OSC_BUFFER_SIZE=256` exercises a smaller AT capture buffer
-- **Python simulations** in `tests/` (`sim_current.py`, `sim_3phase_current.py`) model current dynamics; they are not firmware tests
 - Hardware testing on the b-g431b-esc1 + BLDC rig uses `utility/bench_motor.py`
   and `utility/monitor.py`. **Always leave the drive
   in `AT+DMODE=2` with `AT+SPD=0`.**
@@ -149,7 +148,7 @@ open-ecu/
 │   └── STM32G431CBUX_FLASH.ld # Linker script
 ├── cmake/                    # Shared CMake toolchains
 ├── STM32F410/                # Nucleo + IHM08M1 board port
-├── tests/                    # Host regressions and Python simulations
+├── tests/                    # Host tests and motor models
 ├── build.sh                  # Multi-platform build wrapper
 └── flash.sh                  # Multi-platform flash wrapper
 ```
