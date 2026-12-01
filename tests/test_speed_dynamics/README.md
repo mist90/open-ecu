@@ -61,9 +61,8 @@ window. A missing crossing is left empty in the CSV.
 The runner prints every scenario summary and reports each missed budget on stderr
 before returning a nonzero status.
 
-With the scheduled gains, the simulated free wheel fails the 0.5 RPS plateau. On the
-F410 fixture, the final 3 s span **77.34 RPM** peak-to-peak in float and **32.78 RPM**
-in fixed point; maximum errors are **45.29** and **17.46 RPM**, respectively.
-With the earlier acceleration ceiling, the same float fixture spanned 0.37 RPM
-at constant 11/3 and 64.71 RPM with the schedule. All other plateaus and
-scenarios meet the budgets above. The 0.5 RPS check remains enabled.
+With Hall PLL gains 100/5000 and the 27.5/12 → 11/3 speed-PI schedule,
+the simulated free wheel passes the 0.5 RPS plateau on both STM32 profiles.
+The final 3 s span **0.43 RPM** peak-to-peak in float and **0.46 RPM** in fixed
+point; maximum errors are **0.23** and **0.25 RPM**, respectively.
+All four port/numeric combinations meet the listed response budgets.

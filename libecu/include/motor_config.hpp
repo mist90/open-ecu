@@ -32,7 +32,7 @@ namespace libecu::motor_config {
 #define BLDC_INVERTION false
 // {Kp, Ki, mechanical rev/s}. Interpolate between adjacent points; equal pairs form a plateau.
 inline constexpr SpeedPiPoint<> speed_pi_curve[] = {
-    {3.0f, 0.5f, 0.0f},
+    {27.5f, 12.0f, 0.125f},
     {11.0f,  3.0f, 1.0f}
 };
 #define BLDC_PLL_KP 100.0f

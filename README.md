@@ -229,7 +229,7 @@ integer operations before starting its synthetic control loop.
 Motor parameters live in [`motor_config.hpp`](libecu/include/motor_config.hpp).
 STM32F410 selects the scooter (`MOTOR_1`); STM32G431 defaults to JK42BLS01 and
 accepts `./build.sh --platform STM32G431 --motor-1` or CMake `-DMOTOR_1=ON`.
-The scooter velocity PI uses **Kp/Ki = 3/0.5** at standstill
+The scooter velocity PI uses **Kp/Ki = 27.5/12** up to 0.125 mechanical RPS
 and **11/3** from 1 RPS, interpolating between them using the magnitude of the
 filtered speed feedback. To tune the curve, edit the `{kp, ki, upper_rps}` points
 in `motor_config::speed_pi_curve` in increasing speed order. JK42BLS01 uses a

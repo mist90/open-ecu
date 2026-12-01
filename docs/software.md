@@ -139,7 +139,7 @@ The [MOTOR_1 gain curve](../libecu/include/motor_config.hpp) is indexed by
 
 | Filtered mechanical speed (RPS) | Kp (A/RPS) | Ki (A/(RPS·s)) |
 |---:|---:|---:|
-| 0 | 3 | 0.5 |
+| 0.125 | 27.5 | 12 |
 | 1 | 11 | 3 |
 
 Both gains interpolate linearly between points and hold their endpoint values

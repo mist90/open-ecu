@@ -379,7 +379,7 @@ Set or read the motor rotation direction.
 Set or read the speed (outer-loop) PI gains. Its output is current in amperes
 for either electrical algorithm.
 On `MOTOR_1`, the query returns the pair selected from filtered wheel speed:
-`7.000,1.750` at 0.5 mechanical RPS, `11.000,3.000` at 1 RPS and above.
+`19.250,7.500` at 0.5625 mechanical RPS, `11.000,3.000` at 1 RPS and above.
 An accepted write, even of that same pair, selects constant gains across drive
 restarts until reboot. A rejected write keeps the previous selection.
 See [MOTOR_1 defaults](software.md#motor_1-defaults).

@@ -121,9 +121,8 @@ static void speedGainCurve() {
     const auto configured = motor_config::scheduledSpeedGains<Kernel>;
 #ifdef MOTOR_1
     static_assert(std::size(motor_config::speed_pi_curve) == 2);
-    check_pair(configured, 0, native_gain(3), native_gain(.5f));
-    check_pair(configured, .125f, native_gain(4), native_gain(.8125f));
-    check_pair(configured, .5f, native_gain(7), native_gain(1.75f));
+    for (float speed : {0.f, .0625f, .125f}) check_pair(configured, speed, native_gain(27.5f), native_gain(12));
+    check_pair(configured, .5625f, native_gain(19.25f), native_gain(7.5f));
     for (float speed : {1.f, 5.f, 6.f, 7.f, 12.f, 32768.f})
         check_pair(configured, speed, native_gain(11), native_gain(3));
 #else

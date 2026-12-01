@@ -438,7 +438,7 @@ static void testScheduledSpeedPi() {
     }
     check(saw_high_rail && saw_low_rail, "trace exercises back-calculation on both actuator rails");
     io.out.electrical.current_pi_saturation = 0;
-    constexpr float fresh_target = 1.f;
+    constexpr float fresh_target = .5f; // Keep the first command inside the actuator rails for the live retune.
     const double first = (low.kp + .5 * dt * low.ki) * (fresh_target - .875 * .25);
     const auto fresh = [&] {
         sample(0, fresh_target);
@@ -480,7 +480,7 @@ static void testScheduledSpeedPi() {
           "MOTOR_1 holds its running pair above 5 RPS");
     sample(.5625f, 1.0625f);
     const auto before = io.in.target_current;
-    check(console.command("AT+SPID?") == "+SPID:7.500,1.906\r\nOK\r\n" && drive.getParams().schedule_speed_pi,
+    check(console.command("AT+SPID?") == "+SPID:19.250,7.500\r\nOK\r\n" && drive.getParams().schedule_speed_pi,
           "AT query reports the interpolated pair without disabling the schedule");
     check(console.command("AT+SPID=13,0") == "OK\r\n" && !drive.getParams().schedule_speed_pi,
           "explicit AT retune replaces the running schedule with constant gains");
