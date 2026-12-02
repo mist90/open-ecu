@@ -38,6 +38,7 @@ struct MotorInput {
     ControlMode control_mode = ControlMode::CLOSED_LOOP_VELOCITY;
     DriveAlgorithm algorithm = LIBECU_ENABLE_SIX_STEP ? DriveAlgorithm::SIX_STEP : DriveAlgorithm::FOC;
     bool is_running = false;
+    bool braking = false; // Protective braking always uses rotor feedback and FOC.
 
     P::Speed current_speed_rps{};  // 100 Hz stock PLL: telemetry and drive guards, relative to drive_mode.
     P::Temperature temperature_c = number_v<P::Temperature, -273>;
@@ -46,8 +47,10 @@ struct MotorInput {
 #endif
     P::Speed velocity_feedback_rps{}; // Filtered mechanical feedback for the outer speed PI.
 
-    bool openLoop() const noexcept { return LIBECU_ENABLE_OPEN_LOOP && control_mode == ControlMode::OPEN_LOOP; }
-    bool usesFoc() const noexcept { return !LIBECU_ENABLE_SIX_STEP || algorithm == DriveAlgorithm::FOC; }
+    bool openLoop() const noexcept {
+        return LIBECU_ENABLE_OPEN_LOOP && control_mode == ControlMode::OPEN_LOOP && !braking;
+    }
+    bool usesFoc() const noexcept { return !LIBECU_ENABLE_SIX_STEP || algorithm == DriveAlgorithm::FOC || braking; }
 };
 
 /** Storage shared by the electrical kernel and its standalone numerical adapter. */

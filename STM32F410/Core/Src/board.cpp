@@ -235,7 +235,7 @@ extern "C" void board_adc_interrupt() {
     const uint32_t timing_entry_cycles = timing ?
         (entry_control & TIM_CR1_DIR ? TIM1->ARR - entry_count : TIM1->ARR + entry_count) : 0;
     // Protect every PWM frame using its original, unaveraged12-bit conversions.
-    if (controller && controller->getDriveMode() != libecu::DriveMode::NEUTRAL) {
+    if (controller && controller->getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL) {
         for (unsigned phase = 0; phase < 3; ++phase) {
             const int32_t delta = int32_t(adc_driver.getRawAdcValue(static_cast<libecu::PwmChannel>(phase)))
                                 - zero_counts[phase];
@@ -256,12 +256,11 @@ extern "C" void board_adc_interrupt() {
         controller->hallSensorInterruptHandler();
     }
 #endif
-    if (controller->getDriveMode() != libecu::DriveMode::NEUTRAL) {
+    if (controller->getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL) {
         if (adc_driver.readNativeBusVoltage() <
             libecu::constant<libecu::ActiveNumericProfile::Voltage>(ihm08::MIN_BUS_VOLTAGE)) trip(UNDERVOLTAGE);
     }
-    if (pwm_driver.faulted() && controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
-        controller->setDriveMode(libecu::DriveMode::NEUTRAL);
+    if (pwm_driver.faulted()) controller->setDriveProtection(true, false, true);
     if (controller->pwmInterruptHandler() && console->wantsCurrentSample()) {
         console->captureCurrentSample(controller->io());
     }
@@ -328,10 +327,9 @@ extern "C" void board_systick() {
     if (samples == last_samples) trip(ADC_FAILURE);
     last_samples = samples;
     const uint32_t temperature = adc_driver.getRawTemperatureAdcValue();
-    if (controller->getDriveMode() != libecu::DriveMode::NEUTRAL &&
+    if (controller->getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL &&
         (temperature == 0 || temperature >= 4095)) trip(NTC_FAILURE);
-    if (pwm_driver.faulted() && controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
-        controller->setDriveMode(libecu::DriveMode::NEUTRAL);
+    if (pwm_driver.faulted()) controller->setDriveProtection(true, false, true);
     controller->update();
     control_tick = true;
 }
@@ -453,16 +451,20 @@ public:
         }
         return ready;
     }
-    float readThrottle(float maximum) noexcept override { return adc_driver.convertAdcToThrottle(readPot()) * maximum; }
+    float readThrottle(float maximum) noexcept override { return numberCast<float>(readNativeThrottle()) * maximum; }
     ActiveNumericProfile::Duty readNativeThrottle() noexcept override {
-        return adc_driver.convertNativeThrottle(readPot());
+        ActiveNumericProfile::Duty value{};
+        readManualThrottle(value);
+        return value;
+    }
+    bool readManualThrottle(ActiveNumericProfile::Duty& value) noexcept override {
+        if (pwm_driver.faulted() || !adc_driver.regularFresh(time_us())) return false;
+        value = adc_driver.convertNativeThrottle(adc_driver.readRawPotentiometer());
+        return true;
     }
     bool brakeEngaged() noexcept override { return HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) == GPIO_PIN_RESET; }
     [[noreturn]] void fail() noexcept override { Error_Handler(); while (true) {} }
 private:
-    uint32_t readPot() noexcept {
-        return pwm_driver.faulted() || !adc_driver.regularFresh(time_us()) ? 0 : adc_driver.readRawPotentiometer();
-    }
     BoardInfo info_{};
     uint32_t reported_faults_ = 0;
 };

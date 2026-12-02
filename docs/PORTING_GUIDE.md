@@ -37,6 +37,14 @@ measured-current limits. For example, the
 parks the bridge. A port that enables `LIBECU_SPEED_PI_CURRENT_CAP` can also narrow
 both PI output rails with `updateProtectionCap()` before a hard trip.
 
+`BoardInfo::max_brake_current_a` specifies the board's braking current rating;
+zero (the STM32 default) uses the ordinary drive rating. The shared main caps
+either rating at the selected motor's `BLDC_MAX_CURRENT`. A controller built
+directly with `MotorControlParams` can supply its qualified braking limit in
+`max_brake_current` (zero uses `max_current`). PARKING is additionally capped
+at 15 A and the service and undervoltage brakes at 63.6 A, independently of
+the negative traction-current rail and the `AT+CUR` setter range.
+
 In FOC the d/q current PIs turn current errors into voltage requests for PWM.
 The generic motor calibration permits optional d/q decoupling; `MOTOR_1`
 rejects it. See the [current-loop equations](software.md#ordinary-dq-pi-strategy).
@@ -79,6 +87,25 @@ port, see [current frames and interrupt-state hooks](CURRENT_FRAME.md) for
 callback routing, cancellation and capture, and [controller I/O](CONTROL_IO.md)
 for field ownership.
 
+### Board protection inputs
+
+`BldcController::setDriveProtection(inhibited, service_brake, regen_allowed,
+undervoltage_brake)` publishes the board's four inputs together. A hard
+inhibit keeps the gates off. Service and undervoltage brake requests override
+traction and use Hall-tracked FOC. If regeneration is forbidden, those brakes
+and PARKING coast; ordinary closed-loop traction can still apply current in
+the motoring direction. A board with a DC-link current measurement can publish
+it in amperes with `setBrakeBridgeCurrent()` (negative means regeneration).
+Voltage thresholds, sensor calibration and hardware trips belong to the port.
+
+By default both STM32 ports tolerate short Hall glitches in normal traction.
+`BoardInfo::suspend_on_invalid_hall` selects immediate suspension on a single
+invalid sector during Hall-controlled traction. Active brakes always require
+a valid sector; a Hall reversal that disagrees with the PLL cuts the brake
+current on that frame. Use the
+[effective drive mode](CONTROL_IO.md#requested-and-effective-drive-modes) for
+board checks that depend on the bridge being driven.
+
 ### Command protocol and transport
 
 `Board::createConsole(BldcController&)` returns a statically allocated
@@ -116,6 +143,11 @@ messages emitted by board initialization or fault reporting. The shared main
 does not format or transmit protocol text. If the selected protocol owns
 throttle/brake arbitration, build without `THROTTLE_BRAKE_CONTROL` and implement
 that policy in its foreground tick using board callbacks.
+With manual control enabled, `brakeEngaged()` supplies the brake contact and
+`readManualThrottle(value)` supplies a normalized throttle sample. Return
+`false` for an invalid sample: it cannot confirm throttle release. After a
+protective stop the shared handler requires a valid idle sample followed by
+a new opening before it requests traction.
 
 ## 2. MCU peripheral requirements
 
@@ -496,7 +528,8 @@ about 0.634 A, no Hall faults/overruns, and a maximum processing window of
   script. It previously blocked a manual `monitor.py` start and must not be
   confused with hardware BKIN or the normal 25-A software threshold.
 - `CUR=0` and `SPD=0` leave feedback active when the drive is enabled. Use
-  `DMODE=2` for a parked high-impedance bridge.
+  `DMODE=2` to request neutral at the end of a run; `DMODE=3` arms the
+  motion-dependent parking brake.
 
 ## 8. Bring-up and verification order
 

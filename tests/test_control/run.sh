@@ -31,6 +31,9 @@ esac
 if [[ -n ${SPEED_PI_HZ:-} && $config_dir != ../test_parameter_publication ]]; then
     flags+=(-DLIBECU_SPEED_PI_HZ="$SPEED_PI_HZ")
 fi
+if [[ -n ${LIBECU_SPEED_PI_CURRENT_CAP:-} ]]; then
+    flags+=(-DLIBECU_SPEED_PI_CURRENT_CAP="$LIBECU_SPEED_PI_CURRENT_CAP")
+fi
 for motor in "${motors[@]}"; do
     motor_flags=()
     if [[ $motor == scooter ]]; then motor_flags+=(-DMOTOR_1); fi

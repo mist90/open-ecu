@@ -90,13 +90,14 @@ public:
     }
     uint32_t getRawAdcValue(PwmChannel channel) override { ++current_reads; return currents[unsigned(channel)]; }
     uint32_t getRawAdcValue() override { ++bus_reads; return bus; }
-    uint32_t getRawTemperatureAdcValue() override { ++temperature_reads; return 1000; }
+    uint32_t getRawTemperatureAdcValue() override { ++temperature_reads; return temperature; }
     unsigned reads() const { return current_reads + bus_reads + temperature_reads; }
     unsigned current_reads = 0;
     unsigned bus_reads = 0;
     unsigned temperature_reads = 0;
     uint32_t currents[3] = {4107, 4107, 4107};
     uint32_t bus = 5000;
+    uint32_t temperature = 1000;
 };
 class CapturedAdc final : public Adc {
 public:
@@ -258,7 +259,8 @@ static void testIntermediatePi() {
     interrupted = &motor;
     before_mask_hook = [] { interrupted->parkFromCarrier(); };
     motor.updateSpeedPi();
-    check(!before_mask_hook && motor.getDriveMode() == DriveMode::NEUTRAL &&
+    check(!before_mask_hook && motor.getDriveMode() == DriveMode::FORWARD &&
+          motor.getEffectiveDriveMode() == DriveMode::NEUTRAL &&
           motor.io().in.target_current == BldcController::Current{} && !pwm.enabled,
           "PI publication cannot reinstate a demand calculated across a carrier park");
     motor.setDriveMode(DriveMode::FORWARD);
@@ -459,6 +461,9 @@ static void testScheduledSpeedPi() {
     };
     drive.stop();
     drive.start();
+    check(!pwm.enabled && drive.getEffectiveDriveMode() == DriveMode::NEUTRAL &&
+          io.in.target_speed_rps == BldcController::Speed{}, "restart cannot replay the previous speed request");
+    drive.setDriveMode(DriveMode::FORWARD);
     fresh();
     drive.setTargetSpeed(0);
     drive.update();
@@ -503,6 +508,7 @@ static void testScheduledSpeedPi() {
           "new speed sample does not overwrite a manual gain override");
     drive.stop();
     drive.start();
+    drive.setDriveMode(DriveMode::FORWARD);
     sample(0, .5f);
     float kp, ki;
     drive.getSpeedPiGains(kp, ki);
@@ -583,9 +589,9 @@ static void testDriveProfile() {
     check(drive.getAlgorithm() == selected, "unavailable startup algorithm falls back to FOC");
     check(!drive.setControlMode(static_cast<ControlMode>(255)) && !drive.setAlgorithm(static_cast<DriveAlgorithm>(255)),
           "unknown control modes and electrical algorithms are rejected");
-    drive.setDriveMode(static_cast<DriveMode>(3));
-    check(drive.getDriveMode() == DriveMode::FORWARD && console.command("AT+DMODE=3") == "ERROR\r\n",
-          "only the three supported drive directions are accepted");
+    drive.setDriveMode(static_cast<DriveMode>(4));
+    check(console.command("AT+DMODE=4") == "ERROR\r\n" && console.command("AT+DMODE=-1") == "ERROR\r\n" &&
+          drive.getDriveMode() == DriveMode::FORWARD, "unknown drive modes leave the running drive alone");
     if (!LIBECU_ENABLE_OPEN_LOOP)
         check(!drive.setControlMode(ControlMode::OPEN_LOOP) && console.command("AT+MODE=0") == "ERROR\r\n",
               "disabled open loop is rejected by both the controller and AT");
@@ -725,7 +731,7 @@ static void testHallDuration() {
 #endif
 }
 
-static void testInvalidHallRetry() {
+static void testInvalidHallRetry(bool suspend_on_invalid_hall) {
     for (bool direct : {false, true}) {
         for (bool persistent : {false, true}) {
             Pwm pwm;
@@ -733,6 +739,7 @@ static void testInvalidHallRetry() {
             Adc adc;
             auto params = makeParams();
             params.algorithm = DriveAlgorithm::FOC;
+            params.suspend_on_invalid_hall = suspend_on_invalid_hall;
             BldcController controller(pwm, hall, params, &adc);
             check(controller.initialize(), "invalid-Hall retry controller initializes");
             HallMonitor defaults;
@@ -752,6 +759,10 @@ static void testInvalidHallRetry() {
             tick();
             check(controller.getHallFault() == HallFault::NONE && controller.getHallInfo().invalid_time_us == 0,
                   "one transient illegal reading starts the hold rather than faulting immediately");
+            const auto effective = suspend_on_invalid_hall ? DriveMode::NEUTRAL : DriveMode::FORWARD;
+            check(pwm.enabled == !suspend_on_invalid_hall && controller.getDriveMode() == DriveMode::FORWARD &&
+                  controller.getEffectiveDriveMode() == effective,
+                  "the board chooses whether to suspend normal traction during the Hall hold interval");
             const unsigned reads = hall.reads;
             const auto limit = ActiveTiming::CurrentClock::ticksFromUs(monitor.invalid_persist_time_us);
             if (!persistent) {
@@ -761,9 +772,12 @@ static void testInvalidHallRetry() {
                       controller.getHallInfo().invalid_time_us == 0,
                       "next control tick re-reads the illegal GPIO and observes recovery without a new edge");
                 for (uint32_t sample = 0; sample < limit + 2; ++sample) tick();
-                check(controller.getHallFault() == HallFault::NONE && pwm.enabled &&
+                check(controller.getHallFault() == HallFault::NONE && pwm.enabled == !suspend_on_invalid_hall &&
                       controller.getDriveMode() == DriveMode::FORWARD && hall.reads == reads + 1,
-                      "recovered Hall stops retries and never ages the stale illegal reading into a fault");
+                      "recovered Hall stops retries without latching a fault or changing the bridge state");
+                controller.setDriveMode(DriveMode::FORWARD);
+                check(pwm.enabled && controller.io().in.target_current == BldcController::Current{},
+                      "a new command can rearm a recovered Hall input");
             } else {
                 for (uint32_t sample = 1; sample < limit; ++sample) {
                     tick();
@@ -773,9 +787,22 @@ static void testInvalidHallRetry() {
                 }
                 tick();
                 check(controller.getHallFault() == HallFault::INVALID_CODE && !pwm.enabled &&
-                      controller.getDriveMode() == DriveMode::NEUTRAL && hall.reads == reads + limit &&
+                      controller.getEffectiveDriveMode() == DriveMode::NEUTRAL && hall.reads == reads + limit &&
                       controller.getHallInfo().invalid_time_us == ActiveTiming::CurrentClock::ticksToUs(limit),
                       "persistent illegal GPIO still trips on the exact configured hold tick without new edges");
+                hall.position = 2;
+                tick();
+                auto& io = const_cast<MotorIo&>(controller.io());
+                io.out.pll.speed_steps_s = number_v<ActiveNumericProfile::PllSpeed, 400>;
+                const auto enables = pwm.enables;
+                controller.setDriveProtection(false, true, true);
+                controller.updateSpeedPi();
+                controller.setDriveMode(DriveMode::PARKING);
+                controller.updateSpeedPi();
+                controller.setDriveProtection(false, false, true);
+                controller.setDriveMode(DriveMode::FORWARD);
+                check(controller.getHallFault() == HallFault::INVALID_CODE && !pwm.enabled && pwm.enables == enables,
+                      "braking, parking and a fresh drive command all respect a latched Hall fault");
             }
         }
     }
@@ -828,7 +855,8 @@ static void testCapturedCurrentFrames() {
         }
         captured.bus = 8190;
         controller.pwmInterruptHandler();
-        check(controller.getDriveMode() == DriveMode::NEUTRAL && !captured_pwm.enabled,
+        check(controller.getDriveMode() == DriveMode::FORWARD &&
+              controller.getEffectiveDriveMode() == DriveMode::NEUTRAL && !captured_pwm.enabled,
               "independently updated cached Vbus still protects a native captured-current path");
     }
 }
@@ -932,6 +960,8 @@ static void testBorrowedTargetGuard() {
     Hall hall;
     BldcController controller(pwm, hall, makeParams());
     BldcController other(pwm, hall, makeParams());
+    check(controller.initialize(), "borrowed target guard initializes");
+    controller.start();
     BldcController::PreparedTargetSpeed prepared, foreign, invalid;
     check(controller.prepareNativeTargetSpeed(number_v<BldcController::Speed, 3, 2>, prepared) &&
           other.prepareNativeTargetSpeed(number_v<BldcController::Speed, 2>, foreign),
@@ -1002,7 +1032,7 @@ static void testNativePath() {
 #endif
     adc.bus = 8190;
     controller.pwmInterruptHandler();
-    check(!pwm.enabled && controller.getDriveMode() == DriveMode::NEUTRAL,
+    check(!pwm.enabled && controller.getEffectiveDriveMode() == DriveMode::NEUTRAL,
           "native bus measurement still trips overvoltage protection");
     check(numberCast<float>(controller.io().reportedDuty()) == 0.0f && numberCast<float>(controller.io().in.target_current) == 0.0f,
           "protection parks command and telemetry together");
@@ -1083,6 +1113,383 @@ private:
     float phase_ = 0.0f;
     uint32_t ticks_ = 0;
 };
+
+struct BrakeFixture {
+    Pwm pwm;
+    Hall hall;
+    Adc adc;
+    BldcController drive;
+
+    explicit BrakeFixture(const MotorControlParams& params) : drive(pwm, hall, params, &adc) {
+        check(drive.initialize(), "brake controller initializes");
+        drive.start();
+    }
+
+    void setRotorRpm(int rpm) {
+        auto& pll = const_cast<MotorIo&>(drive.io()).out.pll;
+        pll.speed_steps_s = number<ActiveNumericProfile::PllSpeed>(rpm * drive.getParams().num_poles * 3, 60);
+    }
+    void sample(int rpm, unsigned steps = 1) {
+        setRotorRpm(rpm);
+        for (unsigned i = 0; i < steps; ++i) drive.updateSpeedPi();
+    }
+    float amps() const { return numberCast<float>(drive.io().in.target_current); }
+};
+
+static void testBrakeEnvelope() {
+    auto params = makeParams();
+    params.max_current = 45;
+    params.max_brake_current = 80;
+    BrakeFixture rig(params);
+    auto& drive = rig.drive;
+    auto& pwm = rig.pwm;
+    const auto& in = drive.io().in;
+    drive.setControlMode(ControlMode::CLOSED_LOOP_TORQUE);
+    drive.setDriveProtection(false, true, true);
+    rig.sample(-550);
+    check(!pwm.enabled, "handle cannot start a parked bridge into reverse motion");
+    rig.sample(66);
+    check(!pwm.enabled, "handle stays off at its coasting entry threshold");
+    rig.sample(67);
+    const float step = 500.f / ActiveTiming::SPEED_PI_HZ;
+    check(pwm.enabled && std::abs(rig.amps() + std::min(step, 3.502f)) < .002f && in.usesFoc() &&
+          drive.getDriveMode() == DriveMode::NEUTRAL && drive.getEffectiveDriveMode() == DriveMode::FORWARD,
+          "handle on a forward coast starts the physical FOC brake at the PI slew rate");
+    const auto enables = pwm.enables;
+    drive.setDriveMode(DriveMode::NEUTRAL);
+    drive.setCurrent(40);
+    drive.setTargetSpeed(12);
+    drive.brakeToZeroSpeed();
+    check(rig.amps() < 0 && in.target_speed_rps == BldcController::Speed{} && pwm.enables == enables,
+          "repeated idle or drive setters cannot interrupt or override the handle");
+    constexpr unsigned settle = ActiveTiming::SPEED_PI_HZ / 5;
+    struct Point { int rpm; float amps; };
+    constexpr Point envelope[] = {{55, 1.675f}, {66, 3.35f}, {100, 8.527f}, {220, 26.8f},
+                                  {506, 35.7f}, {550, 63.6f}, {600, 63.6f}};
+    for (const auto& point : envelope) {
+        rig.sample(point.rpm, settle);
+        check(std::abs(rig.amps() + point.amps) < .002f, "service brake follows the phase-current envelope");
+    }
+    drive.setBrakeBridgeCurrent(number_v<BldcController::Current, -19>);
+    rig.sample(550);
+    check(std::abs(rig.amps() + 63.6f - step) < .002f, "excess DC-link regeneration weakens the brake immediately");
+    drive.setBrakeBridgeCurrent(number_v<BldcController::Current, -18>);
+    rig.sample(550, 2);
+    check(std::abs(rig.amps() + 63.6f) < .002f, "DC-link equality permits the full service brake");
+    drive.setBrakeBridgeCurrent(number_v<BldcController::Current, -9>);
+    rig.sample(55, settle);
+    drive.setBrakeBridgeCurrent(number_v<BldcController::Current, -91, 10>);
+    rig.sample(55);
+    check(std::abs(rig.amps() + std::max(0.f, 1.675f - step)) < .002f, "55 RPM uses the -9 A DC-link threshold");
+    drive.setBrakeBridgeCurrent({});
+    rig.sample(50, settle);
+    drive.setManualBrake(true);
+    drive.setDriveProtection(false, false, true);
+    rig.sample(50);
+    drive.setDriveProtection(false, true, true);
+    drive.setManualBrake(false);
+    rig.sample(50);
+    check(pwm.enabled && pwm.enables == enables && std::abs(rig.amps() + .913f) < .002f,
+          "overlapping manual and external handle sources preserve braking below the coasting entry speed");
+    rig.sample(44);
+    check(!pwm.enabled && !rig.amps(), "handle releases the bridge on its lower equality boundary");
+    rig.sample(55, 2);
+    check(!pwm.enabled, "a stopped brake does not chatter back on between the two handle thresholds");
+    drive.setDriveProtection(false, false, true);
+    drive.setDriveMode(DriveMode::REVERSE);
+    drive.setCurrent(10);
+    drive.setDriveProtection(false, true, true);
+    rig.sample(-550, settle);
+    check(pwm.enabled && drive.getDriveMode() == DriveMode::REVERSE && std::abs(rig.amps() - 63.6f) < .002f,
+          "handle asserted on a driving reverse wheel uses opposing physical Iq and the same cap");
+    drive.setDriveProtection(false, true, false);
+    rig.sample(-550, settle);
+    drive.setDriveMode(DriveMode::FORWARD);
+    drive.setCurrent(3);
+    drive.setTargetSpeed(3);
+    check(!pwm.enabled && !rig.amps() && in.target_speed_rps == BldcController::Speed{},
+          "handle plus blocked regeneration always coasts, even after a new command");
+}
+
+static void testUndervoltageAndRecovery(int sign) {
+    auto params = makeParams();
+    params.speed_pi.kp = 10;
+    BrakeFixture rig(params);
+    auto& drive = rig.drive;
+    const auto mode = sign > 0 ? DriveMode::FORWARD : DriveMode::REVERSE;
+    const auto& in = drive.io().in;
+    drive.setDriveMode(mode);
+    drive.setTargetSpeed(3);
+    drive.update();
+    check(rig.amps() > 0, "active traction before the low voltage stop");
+    rig.setRotorRpm(sign * 24);
+    BldcController::PreparedTargetSpeed speed;
+    check(drive.prepareNativeTargetSpeed(number_v<BldcController::Speed, 5>, speed), "valid prepared demand");
+    const auto lease = drive.driveSuspension();
+    drive.setDriveProtection(false, false, true, true);
+    check(drive.driveProtectionActive() && !rig.pwm.enabled && !rig.amps() && drive.getDriveMode() == mode &&
+          in.target_speed_rps == BldcController::Speed{} && drive.driveSuspension() != lease,
+          "undervoltage immediately drops the old ramp, current and bridge");
+    rig.sample(sign * 24, 10);
+    check(rig.pwm.enabled && std::abs(rig.amps() + 4 * sign) < .001f && !drive.commitNativeTargetSpeed(speed),
+          "bus sag actively brakes both directions below the handle deadband");
+    rig.sample(sign * 600, ActiveTiming::SPEED_PI_HZ / 5);
+    check(std::abs(rig.amps() + sign * params.max_current) < .001f,
+          "a brake without a separate phase rating respects the configured current ceiling");
+    rig.sample(0);
+    check(!rig.pwm.enabled && !rig.amps(), "zero-speed bus-sag brake has no standstill hold");
+    drive.setDriveProtection(true, true, false, true);
+    drive.setDriveProtection(true, false, true);
+    drive.setDriveMode(mode);
+    drive.setCurrent(12);
+    drive.setTargetSpeed(5);
+    drive.start();
+    serviceInterval(drive);
+    check(!rig.pwm.enabled && !rig.amps() && drive.getDriveMode() == mode,
+          "hard inhibit survives releasing other guards, drive commands and start");
+    drive.setDriveProtection(false, false, true);
+    serviceInterval(drive);
+    check(!rig.pwm.enabled && !rig.amps() && !drive.driveProtectionActive() && !drive.commitNativeTargetSpeed(speed),
+          "clearing every guard cannot replay a demand or accept a speed without rearming");
+    drive.setDriveMode(mode);
+    check(rig.pwm.enabled && !rig.amps() && in.target_speed_rps == BldcController::Speed{}, "fresh rearm starts empty");
+    drive.setTargetSpeed(1);
+    drive.update();
+    check(rig.amps() > 0, "a fresh demand reaches the current loop");
+    drive.suspendDrive();
+    check(!rig.amps() && !rig.pwm.enabled && drive.getDriveMode() == mode &&
+          drive.getEffectiveDriveMode() == DriveMode::NEUTRAL, "suspension preserves the requested direction");
+}
+
+static void testNoRegeneration(int sign) {
+    auto params = makeParams();
+    params.max_current = 45;
+    params.speed_pi.kp = 20;
+    BrakeFixture rig(params);
+    auto& drive = rig.drive;
+    drive.setDriveMode(sign > 0 ? DriveMode::FORWARD : DriveMode::REVERSE);
+    for (int relative : {1, -1}) {
+        drive.setControlMode(ControlMode::CLOSED_LOOP_VELOCITY);
+        rig.setRotorRpm(sign * relative * 180);
+        drive.setDriveProtection(false, false, true);
+        drive.setTargetSpeed(0);
+        drive.update();
+        check(rig.amps() == (relative > 0 ? -6 : 45), "ordinary speed PI retains its own -6/+45 A rails");
+        drive.setDriveProtection(false, false, false);
+        check(!drive.driveProtectionActive() && !rig.amps(), "a regeneration ban immediately drops opposing PI current");
+        drive.update();
+        drive.updateSpeedPi();
+        check(!rig.amps(), "a fresh PI calculation still respects the directional regeneration rail");
+        drive.setControlMode(ControlMode::CLOSED_LOOP_TORQUE);
+        drive.setCurrent(-relative * 3);
+        check(!rig.amps(), "external torque setter cannot bypass the directional regen rail");
+        drive.setCurrent(relative * 3);
+        check(rig.amps() == relative * 3, "the voltage guard alone still permits motoring current");
+    }
+    drive.setDriveProtection(false, false, true);
+    RotorTrace rotor(drive, rig.hall);
+    rotor.advance(sign, sign, ActiveTiming::CURRENT_HZ);
+    drive.setDriveProtection(false, false, false);
+    drive.setCurrent(3);
+    check(rig.amps() == 3, "a motoring command reaches a wheel moving in the selected direction");
+    rig.hall.position = uint8_t((rig.hall.position + 6 - sign) % 6);
+    drive.hallSensorInterruptHandler();
+    drive.pwmInterruptHandler();
+    check(!rig.amps(), "the carrier drops the old torque as soon as physical Hall and PLL directions disagree");
+    if (LIBECU_ENABLE_OPEN_LOOP) {
+        check(!drive.setControlMode(ControlMode::OPEN_LOOP), "open loop cannot bypass a regeneration ban");
+        drive.setDriveProtection(false, false, true);
+        drive.setControlMode(ControlMode::OPEN_LOOP);
+        drive.setDriveProtection(false, false, false);
+        check(!rig.pwm.enabled && !rig.amps(), "a regeneration ban gates off a running open-loop field");
+    }
+}
+
+static void testParking() {
+    static_assert(int(DriveMode::FORWARD) == 0 && int(DriveMode::REVERSE) == 1 &&
+                  int(DriveMode::NEUTRAL) == 2 && int(DriveMode::PARKING) == 3);
+    auto params = makeParams();
+    params.foc_current_regulator.kp = 1;
+    BrakeFixture rig(params);
+    auto& drive = rig.drive;
+    const auto& io = drive.io();
+    Console console(drive);
+    check(console.command("AT+DMODE?") == "+DMODE:2\r\n", "a fresh controller reports neutral over AT");
+    if (LIBECU_ENABLE_OPEN_LOOP) drive.setControlMode(ControlMode::OPEN_LOOP);
+    check(console.command("AT+DMODE=0") == "OK\r\n", "the original AT forward command remains available");
+    drive.setCurrent(8);
+    drive.setTargetSpeed(3);
+    for (unsigned i = 0; i < ActiveTiming::CURRENT_HZ / 5; ++i) drive.pwmInterruptHandler();
+    check(console.command("AT+DMODE=3") == "OK\r\n" && console.command("AT+DMODE?") == "+DMODE:3\r\n" &&
+          drive.getEffectiveDriveMode() == DriveMode::NEUTRAL && !rig.pwm.enabled && !rig.amps(),
+          "selecting parking immediately cancels traction and reports the requested mode");
+    for (const char* command : {"AT+DMODE", "AT+DMODE=", "AT+DMODE=3x", "AT+DMODE=3?", "AT+DMODEXYZ=0"}) {
+        check(console.command(command) == "ERROR\r\n" && drive.getDriveMode() == DriveMode::PARKING && !rig.pwm.enabled,
+              "malformed drive commands cannot select traction or clear parking");
+    }
+    RotorTrace rotor(drive, rig.hall);
+    const unsigned parked = rig.pwm.enables;
+    rotor.advance(0, 0, ActiveTiming::CURRENT_HZ / 5);
+    check(rig.pwm.enables == parked && !rig.amps(), "the previous virtual field does not count as a push");
+    for (int direction : {1, -1}) {
+        rig.sample(6 * direction);
+        check(!rig.pwm.enabled && !rig.amps(), "parking equality at 0.1 mechanical RPS is unpowered for either sign");
+        rig.sample(7 * direction);
+        const float damping = 7.f / 30;
+        check(rig.pwm.enabled && std::abs(rig.amps() + direction * std::min(damping, 100.f / ActiveTiming::SPEED_PI_HZ))
+              < .001f && drive.getEffectiveDriveMode() == DriveMode::PARKING && io.in.usesFoc() && !io.in.openLoop(),
+              "a fresh push starts an opposing physical FOC current with no old displacement");
+        rig.sample(0);
+        check(!rig.pwm.enabled && !rig.amps(), "a push episode ends without a residual current");
+    }
+    for (int direction : {1, -1}) {
+        rotor.advance(direction, direction, ActiveTiming::CURRENT_HZ);
+        check(rig.amps() == -15 * direction && numberCast<float>(io.out.electrical.v_q) * direction < 0 &&
+              rig.pwm.enabled, "actual Hall progress ramps to the 15 A cap with opposing physical FOC voltage");
+        const auto angle = io.out.electrical.angle_e_rad;
+        const auto enables = rig.pwm.enables;
+        rotor.advance(direction, direction, ActiveTiming::CURRENT_HZ / 4 + ActiveTiming::CURRENT_HZ / 200);
+        const float rotor_angle = numberCast<float>(io.out.pll.angle_steps) * FOC_RAD_PER_STEP;
+        const float expected = rotor_angle + params.foc.angle_offset_rad;
+        check(rig.pwm.enables == enables && rig.amps() == -15 * direction && angle != io.out.electrical.angle_e_rad &&
+              std::abs(numberCast<float>(io.out.electrical.angle_e_rad) - expected) < .00001f,
+              "Hall sector wraps retain the parking episode and FOC uses the live rotor angle");
+        check(console.command("AT+SPD=10") == "OK\r\n" && console.command("AT+CUR=4") == "OK\r\n" &&
+              console.command("AT+DMODE=3") == "OK\r\n" && io.in.target_speed_rps == BldcController::Speed{} &&
+              rig.amps() == -15 * direction && rig.pwm.enables == enables,
+              "AT speed, torque and repeated parking requests cannot override an active push brake");
+        rig.hall.position = uint8_t((rig.hall.position + 6 - direction) % 6);
+        drive.hallSensorInterruptHandler();
+        drive.pwmInterruptHandler();
+        check(!rig.pwm.enabled && !rig.amps(), "a reversed Hall edge cancels old parking torque in its carrier frame");
+        rotor.advance(0, 0, 2 * ActiveTiming::CURRENT_HZ);
+        check(!rig.pwm.enabled && !rig.amps(), "stationary parking draws no current after a moving episode");
+    }
+    drive.setDriveProtection(false, true, false, true);
+    rig.sample(120);
+    check(!rig.pwm.enabled && !rig.amps() && drive.getDriveMode() == DriveMode::PARKING,
+          "a regen ban and simultaneous brake requests never turn parking into traction");
+    drive.setDriveProtection(false, false, true);
+    rig.sample(0);
+    check(console.command("AT+DMODE=1") == "OK\r\n" && console.command("AT+DMODE?") == "+DMODE:1\r\n" &&
+          rig.pwm.enabled && !rig.amps() && io.in.target_speed_rps == BldcController::Speed{},
+          "leaving parking by AT cannot restore the interrupted traction demand");
+}
+
+static void testBrakingPublication() {
+    BrakeFixture rig(makeParams());
+    auto& drive = rig.drive;
+    drive.setDriveProtection(false, true, true);
+    static BrakeFixture* interrupted;
+    interrupted = &rig;
+    before_mask_hook = [] { interrupted->drive.parkFromCarrier(); };
+    rig.sample(200);
+    check(!before_mask_hook && !rig.pwm.enabled && !rig.amps(),
+          "carrier suspension invalidates a prepared brake command before PWM enable");
+    before_mask_hook = [] { interrupted->setRotorRpm(-200); };
+    rig.sample(200);
+    check(!before_mask_hook && !rig.pwm.enabled && !rig.amps(),
+          "a parked wheel reversing before the brake commit cannot be driven in its new direction");
+}
+
+#if LIBECU_SPEED_PI_CURRENT_CAP && defined(MOTOR_1)
+static void testProtectionCap() {
+    auto params = makeParams();
+    params.max_current = BLDC_MAX_CURRENT;
+    params.max_brake_current = 63.6f;
+    params.speed_pi.kp = 20;
+    BrakeFixture rig(params);
+    auto& drive = rig.drive;
+    drive.setDriveMode(DriveMode::FORWARD);
+    rig.setRotorRpm(240);
+    drive.setTargetSpeed(8);
+    drive.update();
+    check(rig.amps() == params.max_current, "overload monitoring leaves the normal drive rail unchanged");
+    drive.setTargetSpeed(1);
+    drive.update();
+    check(rig.amps() == params.min_current, "overload monitoring leaves the ordinary PI braking floor unchanged");
+    drive.updateProtectionCap(true);
+    const float reduction = 500.f / ActiveTiming::SYSTICK_HZ;
+    const float available = -params.min_current - reduction;
+    check(std::abs(rig.amps() + available) < .001f, "overload immediately reduces a live braking request");
+    drive.update();
+    check(std::abs(rig.amps() + available) < .001f, "speed PI respects the negative overload rail");
+    drive.setTargetSpeed(8);
+    drive.update();
+    check(std::abs(rig.amps() - available) < .001f, "speed PI respects the positive overload rail");
+    drive.updateProtectionCap(false);
+    drive.updateSpeedPi();
+    check(std::abs(rig.amps() - available - 50.f / ActiveTiming::SYSTICK_HZ) < .001f,
+          "speed PI recovers current at the SysTick rate");
+    drive.setDriveMode(DriveMode::NEUTRAL);
+    drive.updateProtectionCap(false);
+    drive.setDriveProtection(false, true, true);
+    rig.sample(550, ActiveTiming::SPEED_PI_HZ / 5);
+    check(std::abs(rig.amps() + 63.6f) < .001f, "an independently rated brake can use its phase rail after recovery");
+    drive.updateProtectionCap(true);
+    drive.updateSpeedPi();
+    check(std::abs(rig.amps() + 63.6f - reduction) < .001f, "the protective brake also respects the overload rail");
+
+    params.acceleration_rate = motor_config::soft_start_rps2;
+    params.speed_pi.kp = 0;
+    params.speed_pi.ki = 12;
+    params.speed_pi.integral_max = 30;
+    BrakeFixture integral(params);
+    integral.drive.setDriveMode(DriveMode::FORWARD);
+    integral.drive.setTargetSpeed(8);
+    integral.drive.update();
+    const float first = .5f * params.speed_pi.ki * params.acceleration_rate /
+                        (ActiveTiming::SPEED_HZ * ActiveTiming::SPEED_PI_HZ);
+    check(std::abs(integral.amps() - first) < .00005f, "first PI sample sees the speed ramp rather than the step");
+    for (unsigned i = 0; i < 3 * ActiveTiming::SPEED_HZ; ++i) serviceInterval(integral.drive);
+    check(integral.amps() == 12, "stationary integral stops at the rolling 12 A ceiling");
+}
+#endif
+
+static void testBrakeInterlocks() {
+    auto params = makeParams();
+    params.max_voltage = 24;
+    for (bool thermal : {false, true}) {
+        BrakeFixture rig(params);
+        auto& drive = rig.drive;
+        drive.setDriveMode(DriveMode::PARKING);
+        rig.sample(120);
+        check(rig.pwm.enabled && rig.amps() < 0, "parking operates before the fault");
+        if (thermal) {
+            rig.adc.temperature = 4000;
+            drive.update();
+            check(numberCast<float>(drive.io().in.temperature_c) > params.max_temperature_c,
+                  "the test applied an overtemperature reading");
+        } else {
+            rig.adc.bus = 8190;
+            drive.pwmInterruptHandler();
+            check(numberCast<float>(drive.io().out.electrical.bus_voltage) > params.max_voltage,
+                  "the test applied an overvoltage reading");
+        }
+        const unsigned enables = rig.pwm.enables;
+        drive.setDriveMode(DriveMode::FORWARD);
+        drive.setDriveProtection(false, true, true);
+        rig.sample(120);
+        drive.setDriveMode(DriveMode::PARKING);
+        rig.sample(120);
+        check(!rig.pwm.enabled && !rig.amps() && rig.pwm.enables == enables,
+              "an unsafe temperature or bus voltage blocks parking, handle and traction without a gate pulse");
+    }
+    BrakeFixture rig(params);
+    auto& drive = rig.drive;
+    drive.setDriveProtection(false, true, true);
+    rig.sample(120);
+    check(rig.pwm.enabled && rig.amps() < 0, "handle brake operates on a healthy Hall");
+    rig.hall.position = HALL_POSITION_INVALID;
+    drive.hallSensorInterruptHandler();
+    drive.pwmInterruptHandler();
+    check(!rig.pwm.enabled && !rig.amps() && drive.getHallFault() == HallFault::NONE,
+          "raw invalid Hall drops the protective brake even before the normal traction fault latches");
+    const auto enables = rig.pwm.enables;
+    drive.setDriveMode(DriveMode::PARKING);
+    rig.sample(120);
+    check(rig.pwm.enables == enables && !rig.amps(), "parking also needs a valid physical Hall");
+}
 
 static void testVelocityDirectionRearm() {
     Pwm pwm;
@@ -1438,6 +1845,8 @@ static void testControllerReconstruction() {
     check(controller.currentReconstructedPhase() == 0, "re-entry cannot leak an aborted frame's reconstruction");
     check(controller.setCurrentReconstructedPhase(2) && controller.initialize(),
           "controller reinitialization accepts valid configuration");
+    check(!pwm.enabled && controller.currentReconstructedPhase() == -1, "reinitialization suspends the bridge");
+    controller.setDriveMode(DriveMode::FORWARD);
     check(controller.currentReconstructedPhase() == 0, "reinitialization clears queued reconstruction");
     check(controller.setCurrentReconstructedPhase(2), "queue choice before algorithm handover");
     if (LIBECU_ENABLE_SIX_STEP) {
@@ -1485,6 +1894,17 @@ static void testFrozenRotorClock() {
 }
 
 int main() {
+    testBrakeEnvelope();
+    for (int direction : {-1, 1}) {
+        testUndervoltageAndRecovery(direction);
+        testNoRegeneration(direction);
+    }
+    testParking();
+    testBrakingPublication();
+    testBrakeInterlocks();
+#if LIBECU_SPEED_PI_CURRENT_CAP && defined(MOTOR_1)
+    testProtectionCap();
+#endif
 #ifdef MOTOR_1
     testScheduledSpeedPi();
 #endif
@@ -1501,7 +1921,7 @@ int main() {
     testFragmentedCommands();
     testAtLifecycle();
     testHallDuration();
-    testInvalidHallRetry();
+    for (bool immediate : {false, true}) testInvalidHallRetry(immediate);
     testNativePath();
     testBorrowedTargetGuard();
     testCapturedCurrentFrames();

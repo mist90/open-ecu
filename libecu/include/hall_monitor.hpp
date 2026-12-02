@@ -271,6 +271,7 @@ private:
     // Label an IRQ mark with the carrier's transition count. An illegal-code run leaves
     // a gap larger than the entire Hall period window, even if no EXTI caught that code.
     uint32_t periodOrdinal() const noexcept { return core_.edges_ + (core_.invalid_events_ << 4); }
+    int motionDirection() const noexcept { return core_.last_sign_; }
     // Pair an EXTI with its carrier ordinal, whether it ran before or after the ADC IRQ.
     // Never mask BRK/ADC here. Retry once if the carrier changed the pair between loads.
     uint32_t tagPeriodEdge(uint8_t& sector) const noexcept {

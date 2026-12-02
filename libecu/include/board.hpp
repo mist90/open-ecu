@@ -50,6 +50,8 @@ struct BoardInfo {
     bool     low_side_clamped_pwm = false; ///< FOC zero vector uses only the low-side switches
     float    current_feedback_filter_hz = 0.0f; ///< First-order Id/Iq cutoff for this analog front end; 0 = off
     float    max_drive_current_a = 20.0f; ///< Inverter's positive command limit, independent of its phase trip
+    float    max_brake_current_a = 0.0f; ///< Separate braking rating; 0 uses the motor/board drive limit
+    bool     suspend_on_invalid_hall = false; ///< Treat a single invalid sector as a traction stop
 };
 
 /**
@@ -141,6 +143,11 @@ public:
     /** @brief Normalized throttle in the selected numeric profile. */
     virtual ActiveNumericProfile::Duty readNativeThrottle() noexcept {
         return numberCast<ActiveNumericProfile::Duty>(readThrottle(1.0f));
+    }
+    /** @brief Read one qualified sample; return false when the input cannot confirm release. */
+    virtual bool readManualThrottle(ActiveNumericProfile::Duty& value) noexcept {
+        value = readNativeThrottle();
+        return true;
     }
 
     /**

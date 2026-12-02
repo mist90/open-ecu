@@ -214,6 +214,37 @@ class ControlConnectionTests(unittest.TestCase):
         self.assertFalse(self.window._connected)
         self.assertFalse(self.panel.isEnabled() or self.window.tab_waveform.btn_capture.isEnabled())
 
+    def test_parking_command_and_feedback(self):
+        self.connect_read_only()
+        combo = self.panel.drive_mode_combo
+        self.assertEqual([combo.itemText(i) for i in range(combo.count())],
+                         ["FORWARD", "REVERSE", "NEUTRAL", "PARKING"])
+        self.window._on_line("+MODE:0")
+        self.window._on_line("+DMODE:1")
+        self.assertTrue(self.panel.speed_ctrl.group.isEnabled() and self.panel.current_ctrl.group.isEnabled())
+        self.assertFalse(self.outbound())
+        combo.activated.emit(1)
+        self.assertEqual(self.outbound(), ["AT+DMODE=1"])
+        combo.setCurrentIndex(3)
+        combo.activated.emit(3)
+        self.assertEqual(self.outbound(), ["AT+DMODE=3", "AT+DMODE?"])
+        self.assertEqual(combo.currentIndex(), 1)
+        self.window._on_line("+DMODE:3")
+        self.assertEqual(combo.currentIndex(), 3)
+        self.assertFalse(self.panel.speed_ctrl.group.isEnabled() or self.panel.current_ctrl.group.isEnabled())
+        self.window._on_line("+DMODE:0")
+        self.assertEqual(combo.currentIndex(), 0)
+        self.assertTrue(self.panel.speed_ctrl.group.isEnabled() and self.panel.current_ctrl.group.isEnabled())
+        self.assertFalse(self.outbound())
+        combo.setCurrentIndex(3)
+        combo.activated.emit(3)
+        self.assertEqual(self.outbound(), ["AT+DMODE=3", "AT+DMODE?"])
+        self.window._on_line("ERROR")
+        self.window._on_line("+DMODE:0")
+        self.assertEqual(combo.currentIndex(), 0)
+        self.assertTrue(self.panel.speed_ctrl.group.isEnabled() and self.panel.current_ctrl.group.isEnabled())
+        self.assertFalse(self.outbound())
+
 
 if __name__ == "__main__":
     unittest.main()

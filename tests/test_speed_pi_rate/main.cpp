@@ -195,7 +195,7 @@ Metrics run(double mass_kg, FILE* trace) {
     }
     require(io.ntc_reads == SECONDS * SLOW_HZ, "temperature was not sampled exactly at 100 Hz");
     require(mid_ticks == SECONDS * (PI_HZ - SLOW_HZ), "wrong number of intermediate PI ticks");
-    require(motor.getHallFault() == HallFault::NONE && motor.getDriveMode() == DriveMode::FORWARD,
+    require(motor.getHallFault() == HallFault::NONE && motor.getEffectiveDriveMode() == DriveMode::FORWARD,
             "controller fault or unexpected park");
     require(m.t90 > m.t10 && m.t10 >= 0, "10-90% speed crossing missing");
     const double tail_mean = m.tail_sum / (TAIL_SECONDS * SLOW_HZ);

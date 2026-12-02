@@ -8,6 +8,7 @@ sampling, PWM limits and loop rates enter through `BoardInfo`.
 ## Contents
 
 - [Control pipeline and units](#control-pipeline-and-units)
+- [Parking and protective braking](#parking-and-protective-braking)
 - [Speed-loop tuning](#speed-loop-tuning)
 - [Hall feedback and PLL](#hall-feedback-and-pll)
 - [Six-step commutation](#six-step-commutation)
@@ -69,6 +70,33 @@ Sources: [shared application](../libecu/src/main.cpp),
 [controller](../libecu/src/bldc_controller.cpp),
 [sampling clocks](../libecu/include/control_timing.hpp).
 
+## Parking and protective braking
+
+Selecting [`PARKING`](AT_COMMANDS.md#drive-mode-atdmode) discards the traction
+setpoints. The bridge stays off while the absolute wheel speed is at or below
+0.1 mechanical RPS. Above that threshold, the brake tracks the physical
+Hall/PLL angle and requests q-axis current opposing the wheel. The current
+grows with Hall-sector travel and rotor speed during that push. At a reversal
+or an invalid Hall sector the current loop drops the old torque; no holding
+field remains at standstill.
+
+The parking ceiling is the smaller of 15 A and the configured brake-current
+rating. With the default motors and board ratings the limits are:
+
+| Board / motor | Parking | Service or undervoltage brake |
+|---|---:|---:|
+| STM32G431 / JK42BLS01 | 6 A | 6 A |
+| STM32F410 / MOTOR_1 | 15 A | 20 A |
+
+The service brake can engage from a forward coast above **66 RPM**. Applied
+during traction, it can brake either direction above **44 RPM**. It releases at
+44 RPM or below; these thresholds use mechanical speed rounded to whole RPM.
+An undervoltage brake request instead opposes motion in either direction at
+10 A per mechanical RPS, without the service brake's entry threshold. Both
+use rotor-tracked FOC and the configured brake rating. If PARKING is selected
+its lower ceiling still applies. A hard inhibit or regeneration ban takes
+precedence over all three brakes; see the [board protection inputs](PORTING_GUIDE.md#board-protection-inputs).
+
 ## Speed-loop tuning
 
 **Mechanical feedback, 100 Hz.** The MOTOR_1 Hall IRQ timestamps real transitions.
@@ -82,7 +110,7 @@ Duplicate IRQs do not refresh a timestamp.
 
 `in.velocity_feedback_rps` filters this estimate for the speed PI, its gain schedule
 and its rolling integral limit. `in.current_speed_rps` independently filters the
-original PLL speed for telemetry and guards. Both are signed relative to the selected direction and use
+original PLL speed for telemetry and guards. Both are signed relative to the effective drive direction and use
 `alpha = 0.5` per 10 ms. JK42 uses the PLL for both. See the
 [period estimator](../libecu/include/hall_period_speed.hpp) and [signal ownership](CONTROL_IO.md).
 
@@ -111,7 +139,7 @@ I = clamp(I + Kb*Ts*(Iq* - requested), I_min, I_max)         # back-calculation
 
 If the live inner-loop saturation has the same sign as the error, skip the
 trapezoidal increment; the integral bounds and back-calculation still apply.
-Parking discards the prepared demand. Rearming seeds the ramp from the new signed
+Gating off discards the prepared PI output. Rearming seeds the ramp from the new signed
 feedback, and a zero request at standstill clears the residual PI output.
 
 `BldcController::setSpeedPi(kp, ki)` retunes the speed PI without resetting it.
@@ -161,7 +189,9 @@ If the board is rated below 12 A, its rating already limits the integral at rest
 The proportional term responds to the shaped speed error on the first PI sample.
 
 `current_min` is the motor braking floor; `current_max` is the lower of the board
-and motor drive ratings. The PI publishes the bounded `Iq*` directly, with no
+and motor drive ratings. If the board supplies a live protection cap `C`,
+the PI intersects these rails with `[−C, +C]` before back-calculation.
+The PI publishes the bounded `Iq*` directly, with no
 additional slew limit. Wheel acceleration depends on torque, inertia and load.
 The F410's [raw-current trip](NUCLEO_F410RB_IHM08M1.md#hardware-overcurrent-protection)
 remains independent. The [dynamics fixture](../tests/test_speed_dynamics/README.md)

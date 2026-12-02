@@ -211,8 +211,7 @@ extern "C" void motor_controller_pwm_interrupt_handler(void)
         // Check independently of SysTick so its loss cannot leave the bridge
         // running on stale Vbus. DMA publication carries its launch timestamp.
         if (!adc_driver.regularFresh(time_us())) pwm_driver.trip();
-        if (pwm_driver.faulted() && motor_controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
-            motor_controller->setDriveMode(libecu::DriveMode::NEUTRAL);
+        if (pwm_driver.faulted()) motor_controller->setDriveProtection(true, false, true);
         if (motor_controller->pwmInterruptHandler() && command_processor->wantsCurrentSample()) {
             command_processor->captureCurrentSample(motor_controller->io());
         }
@@ -244,8 +243,7 @@ void HAL_SYSTICK_Callback(void) {
     }
     control_tick = true;
     if (motor_controller) {
-        if (pwm_driver.faulted() && motor_controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
-            motor_controller->setDriveMode(libecu::DriveMode::NEUTRAL);
+        if (pwm_driver.faulted()) motor_controller->setDriveProtection(true, false, true);
         motor_controller->update();
     }
 }
@@ -423,8 +421,16 @@ public:
 
     ActiveNumericProfile::Duty readNativeThrottle() noexcept override
     {
-        if (pwm_driver.faulted() || !adc_driver.regularFresh(time_us())) return {};
-        return adc_driver.convertNativeThrottle(adc_driver.readRawPotentiometer());
+        ActiveNumericProfile::Duty value{};
+        readManualThrottle(value);
+        return value;
+    }
+
+    bool readManualThrottle(ActiveNumericProfile::Duty& value) noexcept override
+    {
+        if (pwm_driver.faulted() || !adc_driver.regularFresh(time_us())) return false;
+        value = adc_driver.convertNativeThrottle(adc_driver.readRawPotentiometer());
+        return true;
     }
 
     bool brakeEngaged() noexcept override { return readBrakeButton(); }

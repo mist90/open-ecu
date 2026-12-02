@@ -386,7 +386,7 @@ class ControlPanel(QWidget):
         # this picks how the bridge is driven, the modes below pick what is
         # being regulated.
         algo_layout = QHBoxLayout()
-        algo_layout.addWidget(QLabel("Algorithm:"))
+        algo_layout.addWidget(QLabel("Traction Algorithm:"))
         self.algorithm_combo = QComboBox()
         self.algorithm_combo.addItems(["6-STEP", "FOC (SVPWM)"])
         self.algorithm_combo.setCurrentIndex(1)  # FOC is the firmware default
@@ -406,11 +406,13 @@ class ControlPanel(QWidget):
 
         # Drive mode selector
         drive_mode_layout = QHBoxLayout()
-        drive_mode_layout.addWidget(QLabel("Drive Mode:"))
+        drive_mode_layout.addWidget(QLabel("Requested Drive Mode:"))
         self.drive_mode_combo = QComboBox()
-        self.drive_mode_combo.addItems(["FORWARD", "REVERSE", "NEUTRAL"])
+        self.drive_mode_combo.addItems(["FORWARD", "REVERSE", "NEUTRAL", "PARKING"])
         self.drive_mode_combo.setCurrentIndex(2)  # NEUTRAL until the board replies
-        self.drive_mode_combo.currentIndexChanged.connect(self._on_drive_mode_changed)
+        self._last_drive_mode = self.drive_mode_combo.currentIndex()
+        # A suspended drive can require the user to request the same direction again.
+        self.drive_mode_combo.activated.connect(self._on_drive_mode_changed)
         drive_mode_layout.addWidget(self.drive_mode_combo)
         layout.addLayout(drive_mode_layout)
 
@@ -485,19 +487,24 @@ class ControlPanel(QWidget):
         self.fpid_widget.set_values(kp, ki)
 
     def _on_drive_mode_changed(self, index: int):
-        if self._suppress_mode_signal:
-            return
+        if index == 3:
+            # Show PARKING only after readback; older firmware rejects it and keeps driving.
+            self.drive_mode_combo.setCurrentIndex(self._last_drive_mode)
+        else:
+            self._last_drive_mode = index
         cmd = format_at_command(f"AT+DMODE={index}")
         self._write(cmd.encode("ascii"))
+        if index == 3:
+            self._write(format_at_command("AT+DMODE?").encode("ascii"))
         self._update_enabled_states()
 
     def _update_enabled_states(self):
         control_mode = self.control_mode_combo.currentIndex()
-        drive_mode = self.drive_mode_combo.currentIndex()
+        traction = self.drive_mode_combo.currentIndex() in (0, 1)
 
         # OPEN_LOOP (0) uses speed for the rotating field and current for its torque.
-        self.speed_ctrl.set_enabled(drive_mode != 2 and control_mode in (0, 1))
-        self.current_ctrl.set_enabled(drive_mode != 2 and control_mode in (0, 2))
+        self.speed_ctrl.set_enabled(traction and control_mode in (0, 1))
+        self.current_ctrl.set_enabled(traction and control_mode in (0, 2))
         self.accel_ctrl.set_enabled(control_mode == 1)
 
     def _query_pid_params(self):
@@ -512,10 +519,9 @@ class ControlPanel(QWidget):
         self._suppress_mode_signal = False
 
     def _set_drive_mode_from_firmware(self, index: int):
-        self._suppress_mode_signal = True
+        self._last_drive_mode = index
         self.drive_mode_combo.setCurrentIndex(index)
         self._update_enabled_states()
-        self._suppress_mode_signal = False
 
     def _set_target_speed_from_firmware(self, value: float):
         self.speed_ctrl.set_value_from_firmware(value)

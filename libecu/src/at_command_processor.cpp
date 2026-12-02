@@ -423,16 +423,20 @@ void AtCommandProcessor::processCommand() noexcept {
     }
 
     case CommandId::DMode: {
-        if (query) {
-            sendIntResponse("DMODE", static_cast<int>(readInput<&MotorInput::drive_mode>(*controller_)));
-        } else {
-            int val = parseIntParam(valuePtr);
-            if (val < 0 || val > 2) {
+        if (std::strcmp(cmd, "DMODE?") == 0) {
+            sendIntResponse("DMODE", static_cast<int>(controller_->getDriveMode()));
+        } else if (std::strncmp(cmd, "DMODE=", 6) == 0) {
+            char* end;
+            const char* value = cmd + 6;
+            const long val = std::strtol(value, &end, 10);
+            if (end == value || *end != '\0' || val < 0 || val > static_cast<long>(DriveMode::PARKING)) {
                 sendError();
                 return;
             }
             controller_->setDriveMode(static_cast<DriveMode>(val));
             sendOk();
+        } else {
+            sendError();
         }
         break;
     }

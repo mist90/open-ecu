@@ -271,7 +271,8 @@ def main():
     parser.add_argument("--open-ramp-seconds", type=float, default=0.0,
                         help="Ramp the open-loop SPD command to --open-speed in five steps")
     parser.add_argument("--osc", action="store_true", help="Record the raw 20 kHz OSC bursts as well")
-    parser.add_argument("--direction", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--direction", type=int, choices=(0, 1), default=0,
+                        help="Traction direction: 0=FORWARD, 1=REVERSE. Cleanup selects NEUTRAL (2).")
     parser.add_argument("--values", type=float, nargs="+", required=True,
                         help="Mechanical RPS in speed mode; amperes in current and open-current")
     parser.add_argument("--seconds", type=float, default=3.0)
@@ -320,7 +321,7 @@ def main():
         bench.armed = True
         bench.command(f"AT+DMODE={args.direction}")
         if bench.command("AT+DMODE?", "+DMODE:") != str(args.direction):
-            raise RuntimeError("Drive did not enter the requested direction")
+            raise RuntimeError("Drive mode readback does not match the requested direction")
         if args.mode == "open-current":
             if args.align_seconds or args.open_ramp_seconds:
                 bench.tag = "alignment"

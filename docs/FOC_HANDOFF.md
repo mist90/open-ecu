@@ -2,7 +2,7 @@
 
 Select FOC with `AT+ALGO=1`. The electrical command is torque current in
 amperes; FOC computes the d/q voltage and three PWM duties from the target,
-measured shunts and DC bus. Use `AT+MODE` to choose the source of the target:
+measured shunts and DC bus. In traction, `AT+MODE` chooses the source of the target:
 
 | Mechanical mode | Current source | Field angle |
 |---|---|---|
@@ -10,10 +10,12 @@ measured shunts and DC bus. Use `AT+MODE` to choose the source of the target:
 | `MODE=1` (velocity) | Speed PI driven by `AT+SPD` | Hall/PLL |
 | `MODE=2` (torque) | `AT+CUR` | Hall/PLL |
 
-`AT+DMODE` selects forward, reverse or neutral. Change algorithms at standstill
-or in neutral; the transition resets regulator history. With the bridge enabled,
-zero current is still a regulation target. To disconnect the bridge, select
-neutral (`DMODE=2`).
+[`AT+DMODE`](AT_COMMANDS.md#drive-mode-atdmode) selects forward (0), reverse (1),
+neutral (2) or parking (3). Use neutral for coasting. Parking and protective
+braking use the physical Hall/PLL angle even with open loop or six-step selected
+for traction. Change traction algorithms at standstill or in neutral; the
+transition resets regulator history. With the bridge enabled, zero current is
+still a regulation target.
 
 `AT+CUR?` returns the current target. Use `+STATUS` or `+OSC` for measured Id
 and Iq. `+STATUS` field 2 is always `1`, retained for wire compatibility. The

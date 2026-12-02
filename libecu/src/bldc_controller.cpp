@@ -15,6 +15,7 @@
 namespace libecu {
 namespace {
 constexpr bool rolling_limit = motor_config::rolling_integral.amps_per_rps > 0;
+constexpr auto service_brake_max = number_v<BldcController::Current, 636, 10>;
 }
 
 LIBECU_SLOW_PATH BldcController::BldcController(
@@ -34,6 +35,8 @@ LIBECU_SLOW_PATH BldcController::BldcController(
 {
     io_.in.algorithm = !LIBECU_ENABLE_SIX_STEP || params.algorithm == DriveAlgorithm::FOC
         ? DriveAlgorithm::FOC : DriveAlgorithm::SIX_STEP;
+    parking_threshold_ = divideByConstant<Profile::PllSpeed, 10>(
+        number<Profile::PllSpeed>(params.num_poles * BLDC_NUM_PHASES));
 
     // Speed PI integration and the 100 Hz ramp/measurement have separate clocks.
     params_.speed_pi.min_output = params_.min_current;
@@ -85,6 +88,8 @@ LIBECU_SLOW_PATH BldcController::BldcController(
         tryNumber(params_.max_duty_cycle, limits_.max_duty) &&
         tryNumber(params_.max_current, limits_.max_current) &&
         tryNumber(params_.min_current, limits_.min_current) &&
+        tryNumber(params_.max_brake_current == 0.0f ? params_.max_current : params_.max_brake_current,
+                  limits_.max_brake_current) && limits_.max_brake_current >= Current{} &&
         tryNumber(params_.max_voltage, limits_.max_voltage) &&
         tryNumber(params_.max_temperature_c, limits_.max_temperature) &&
         tryNumber(params_.max_speed_rps, limits_.max_speed) &&
@@ -111,7 +116,7 @@ LIBECU_SLOW_PATH BldcController::BldcController(
 #if LIBECU_ENABLE_SIX_STEP
 MotorAlgorithm& BldcController::algorithm() noexcept
 {
-    return (io_.in.algorithm == DriveAlgorithm::FOC)
+    return io_.in.usesFoc()
          ? static_cast<MotorAlgorithm&>(foc_)
          : static_cast<MotorAlgorithm&>(six_step_);
 }
@@ -121,16 +126,9 @@ LIBECU_SLOW_PATH bool BldcController::initialize() noexcept
 {
     speed_pi_ready_ = false;
 #if LIBECU_SPEED_PI_CURRENT_CAP
-    protection_cap_ = limits_.max_current;
+    protection_cap_ = std::max(limits_.max_current, limits_.max_brake_current);
 #endif
-#if defined(LIBECU_NATIVE_CARRIER_ONLY) && LIBECU_NATIVE_CARRIER_ONLY
-    {
-        CriticalSection lock; // Timer acquisition is already running during controller construction.
-        pwm_interface_.parkExclusive();
-    }
-#else
-    pwm_interface_.setNeutral();
-#endif
+    suspendDrive();
     if (!parameters_valid_ || !pi_speed_controller_.isConfigured()) return false;
 #if LIBECU_ENABLE_SIX_STEP
     if (!six_step_.isCurrentPiConfigured()) return false;
@@ -204,29 +202,7 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
     const Speed feedback = speed_rps;
 #endif
 
-    // ---- Thermal protection -----------------------------------------------
-    // Convert the last complete auxiliary snapshot at the slow-loop rate.
-    // Acquisition is owned by each board's sampling pipeline; this read never
-    // starts a conversion or waits for it. The board enforces readiness/freshness.
-    //
-    // Runs whether or not the motor is running: a drive that has just been
-    // stopped hot is exactly when the limit matters, and it is what stops the
-    // bridge being re-armed into a fault.
-    if (adc_interface_) {
-        const Temperature temperature_c = adc_interface_->readNativeTemperature();
-        {
-            CriticalSection cs;
-            io_.in.temperature_c = temperature_c;
-        }
-
-        // Only the shared temperature needs publication. Parking is a separate transaction.
-        //
-        // TEMPERATURE_INVALID_C fails this comparison, so an open sensor
-        // coasts rather than trips. See MotorControlParams::max_temperature_c.
-        if (temperature_c > limits_.max_temperature && io_.in.drive_mode != DriveMode::NEUTRAL) {
-            setDriveMode(DriveMode::NEUTRAL);
-        }
-    }
+    if (adc_interface_) setBoardTemperature(adc_interface_->readNativeTemperature());
 
 #if LIBECU_FOC_DUTY_TELEMETRY
     struct {
@@ -270,6 +246,7 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
     // 5 RPS: parked target current settled at 3.2 A and held, and the next
     // FORWARD applied it as a step - 3.1 A into a stationary rotor inside
     // 40 ms. Releasing from 12 RPS reached the 9.4 A the throttle logs show.
+    if (updateBraking()) return;
     if (io_.in.drive_mode == DriveMode::NEUTRAL) {
         holdVelocityLoop();
         return;
@@ -326,8 +303,9 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
 
 #if LIBECU_SPEED_PI_CURRENT_CAP
 LIBECU_SLOW_PATH void BldcController::updateProtectionCap(bool limiting) noexcept {
+    const Current maximum = std::max(limits_.max_current, limits_.max_brake_current);
     if (io_.in.drive_mode == DriveMode::NEUTRAL) {
-        protection_cap_ = limits_.max_current;
+        protection_cap_ = maximum;
     } else if (limiting) {
         // Start at the live command, not the unused headroom above it.
         const Current step = number_v<Current, 500, ActiveTiming::SYSTICK_HZ>;
@@ -335,12 +313,13 @@ LIBECU_SLOW_PATH void BldcController::updateProtectionCap(bool limiting) noexcep
         CriticalSection lock; // A carrier park between calculation and publication must retain zero.
         io_.in.target_current = numericClamp(io_.in.target_current, -protection_cap_, protection_cap_);
     } else {
-        protection_cap_ = std::min(limits_.max_current,
+        protection_cap_ = std::min(maximum,
             protection_cap_ + number_v<Current, 50, ActiveTiming::SYSTICK_HZ>);
     }
 }
 #endif
 LIBECU_SLOW_PATH void BldcController::updateSpeedPi() noexcept {
+    if (updateBraking()) return;
     stepSpeedPi(false);
 }
 
@@ -356,16 +335,17 @@ LIBECU_SLOW_PATH void BldcController::stepSpeedPi(bool new_speed_sample) noexcep
     const int saturation = io_.out.electrical.current_pi_saturation;
 #if LIBECU_SPEED_PI_CURRENT_CAP
     // updateNativeBounded intersects these protection rails with the configured motor limits.
-    const auto ceiling = numberCast<SpeedPi::Output>(protection_cap_);
-    const auto floor = -ceiling;
+    auto ceiling = numberCast<SpeedPi::Output>(protection_cap_);
+    auto floor = -ceiling;
 #else
-    if constexpr (!motor_config::schedule_speed_pi && !rolling_limit) {
-        publishSpeedPiOutput(pi_speed_controller_.updateNative(speed_pi_error_, {}, saturation));
-        return;
-    }
-    const auto floor = pi_speed_controller_.native().outputFloor();
-    const auto ceiling = pi_speed_controller_.native().outputCeiling();
+    auto floor = pi_speed_controller_.native().outputFloor();
+    auto ceiling = pi_speed_controller_.native().outputCeiling();
 #endif
+    if (protection_ & NoRegen) {
+        const int motoring = motoringSign();
+        if (motoring <= 0) ceiling = {};
+        if (motoring >= 0) floor = {};
+    }
     const auto integral = rolling_limit ? speed_integral_ceiling_ :
         pi_speed_controller_.native().integralCeiling();
     if constexpr (motor_config::schedule_speed_pi) {
@@ -389,7 +369,13 @@ LIBECU_SLOW_PATH void BldcController::publishSpeedPiOutput(SpeedPi::Output outpu
     {
         CriticalSection lock;
         if (io_.in.drive_mode != DriveMode::NEUTRAL) {
-            io_.in.target_current = current;
+            if (brakingRequested() || (protection_ & stop_flags)) return;
+            if (!speed_pi_ready_) {
+                pi_speed_controller_.reset();
+                if (current == Current{}) io_.in.target_current = {};
+                return;
+            }
+            io_.in.target_current = regeneration(current) ? Current{} : current;
             return;
         }
     }
@@ -411,6 +397,7 @@ void BldcController::setNativeTargetSpeed(Speed target) noexcept {
 
 void BldcController::brakeToZeroSpeed() noexcept {
     CriticalSection lock;
+    if (brakingRequested()) return;
     if (io_.in.drive_mode == DriveMode::NEUTRAL || io_.in.control_mode != ControlMode::CLOSED_LOOP_VELOCITY)
         return;
     // A held button must not repeatedly clear the negative braking integral. Positive torque
@@ -451,6 +438,7 @@ bool BldcController::commitNativeTargetSpeed(const PreparedTargetSpeed& prepared
 bool BldcController::commitNativeTargetSpeed(const PreparedTargetSpeed& prepared,
                                             const CriticalSection&) noexcept {
     if (prepared.owner_ != this || io_.in.drive_mode == DriveMode::NEUTRAL) return false;
+    if (brakingRequested() || (protection_ & stop_flags)) return false;
 #if LIBECU_ENABLE_OPEN_LOOP
     io_.in.field_rate = prepared.rate_;
 #endif
@@ -468,8 +456,8 @@ void BldcController::setCurrent(float current_a) noexcept
     const Current current = numericClamp(target, limits_.min_current, limits_.max_current);
     __asm__ volatile("" : : "m"(current) : "memory");
     CriticalSection cs;
-    if (io_.in.drive_mode == DriveMode::NEUTRAL)
-        return;
+    if (io_.in.drive_mode == DriveMode::NEUTRAL || brakingRequested() || (protection_ & stop_flags)) return;
+    if (regeneration(current)) { io_.in.target_current = {}; return; }
 #if LIBECU_SPEED_PI_CURRENT_CAP
     io_.in.target_current = numericClamp(current, -protection_cap_, protection_cap_);
 #else
@@ -483,6 +471,8 @@ bool BldcController::setControlMode(ControlMode mode) noexcept
         !(LIBECU_ENABLE_OPEN_LOOP && mode == ControlMode::OPEN_LOOP)) return false;
     CriticalSection cs;
     if (io_.in.control_mode != mode) {
+        if (brakingRequested()) { io_.in.control_mode = mode; return true; }
+        if ((protection_ & NoRegen) && mode == ControlMode::OPEN_LOOP) return false;
         invalidateCurrentMonitor();
         speed_pi_ready_ = false;
         [[maybe_unused]] const bool from_open_loop = io_.in.openLoop();
@@ -492,6 +482,10 @@ bool BldcController::setControlMode(ControlMode mode) noexcept
             // Hall tracking continues during open loop. Refresh a stationary
             // sensor without discarding a valid estimate of a moving rotor.
             synchronizeHallPosition();
+            if (io_.in.drive_mode != DriveMode::NEUTRAL && (io_.out.measured_position > 5 || io_.out.hall.isFaulted())) {
+                parkFromCarrier();
+                return true;
+            }
             algorithm().reset();
         } else if (mode == ControlMode::OPEN_LOOP) {
             io_.out.field.seed(io_.out.pll.angle_steps);
@@ -516,6 +510,7 @@ bool BldcController::setAlgorithm(DriveAlgorithm new_algorithm) noexcept
     if (io_.in.algorithm == new_algorithm) {
         return true;
     }
+    if (brakingRequested()) { io_.in.algorithm = new_algorithm; return true; }
     invalidateCurrentMonitor();
     speed_pi_ready_ = false;
 
@@ -529,7 +524,7 @@ bool BldcController::setAlgorithm(DriveAlgorithm new_algorithm) noexcept
 #if LIBECU_FOC_DUTY_TELEMETRY
     io_.in.foc_modulation = Duty{};
 #endif
-    algorithm().onEnter();
+    if (io_.in.drive_mode != DriveMode::NEUTRAL) algorithm().onEnter();
 
     // The speed loop's anti-windup input came from the old inner loop.
     io_.out.electrical.current_pi_saturation = 0;
@@ -594,11 +589,13 @@ float BldcController::getFocAngleOffsetDeg() const noexcept
 
 void BldcController::clearParkedCommands() noexcept {
     speed_pi_ready_ = false;
+    velocity_ramp_needs_seed_ = true;
     io_.in.target_speed_rps = Speed{};
 #if LIBECU_ENABLE_OPEN_LOOP
     io_.in.field_rate = {}; // Zero DDS increment/rate, retaining the running phase.
 #endif
     io_.in.target_current = Current{};
+    io_.out.electrical.current_pi_saturation = 0;
     pi_speed_controller_.reset();
     algorithm().reset();
 #if LIBECU_FOC_DUTY_TELEMETRY
@@ -614,41 +611,166 @@ void BldcController::clearParkedCommands() noexcept {
     pwm_interface_.parkExclusive(); // Gate off first; a preempting break can only reinforce the stop.
     invalidateCurrentMonitor();
     clearParkedCommands();
+    io_.in.braking = false;
+    brake_from_drive_ = false;
+    ++suspension_;
 }
 
-LIBECU_HOT_LOOP void BldcController::setDriveMode(DriveMode mode) noexcept
-{
-    if (mode > DriveMode::NEUTRAL) return;
-    CriticalSection cs;
-    invalidateCurrentMonitor(); // Even re-entering the same active algorithm restarts feedback.
-    const bool was_neutral = io_.in.drive_mode == DriveMode::NEUTRAL;
-    if (io_.in.drive_mode != mode) {
-        speed_pi_ready_ = false;
-        velocity_ramp_needs_seed_ = true;
-        if (io_.in.control_mode == ControlMode::CLOSED_LOOP_VELOCITY && !was_neutral && mode != DriveMode::NEUTRAL) {
-            // Direct reversal without a neutral tick must not apply the old sign of torque.
-            pi_speed_controller_.reset();
-            io_.in.target_current = {};
-        }
+void BldcController::setDriveMode(DriveMode mode) noexcept {
+    if (mode > DriveMode::PARKING) return;
+    CriticalSection lock;
+    const auto previous = requested_mode_;
+    const bool parking_changed = (previous == DriveMode::PARKING) != (mode == DriveMode::PARKING);
+    const bool reversing = previous != mode && previous <= DriveMode::REVERSE && mode <= DriveMode::REVERSE;
+    requested_mode_ = mode;
+    if (parking_changed || (reversing && !brakingRequested() && io_.in.drive_mode != DriveMode::NEUTRAL))
+        parkFromCarrier();
+    if (brakingRequested() || (protection_ & stop_flags) || !io_.in.is_running || mode == io_.in.drive_mode) return;
+    if (mode == DriveMode::NEUTRAL) parkFromCarrier();
+    else applyDriveMode(mode);
+}
+
+void BldcController::applyDriveMode(DriveMode mode) noexcept {
+    // Both traction and braking enter from high impedance with their old commands cleared.
+    synchronizeHallPosition();
+    const bool open = io_.in.openLoop();
+    if (pwm_cancelled_ || (open && (protection_ & NoRegen)) ||
+        (!open && (io_.out.hall.isFaulted() || io_.out.measured_position > 5))) {
+        parkFromCarrier();
+        return;
     }
-    io_.in.drive_mode = mode;
-    if (io_.in.drive_mode == DriveMode::NEUTRAL) {
-        pwm_interface_.parkExclusive();
-        clearParkedCommands();
-    } else {
-        if (was_neutral) {
-            synchronizeHallPosition();
 #if LIBECU_ENABLE_OPEN_LOOP
-            if (io_.in.control_mode == ControlMode::OPEN_LOOP)
-                io_.out.field.seed(io_.out.pll.angle_steps);
+    if (open) io_.out.field.seed(io_.out.pll.angle_steps);
 #endif
-        }
-        pwm_interface_.enable(true);
-        // Must follow enable(): the PWM driver ignores channel-state writes
-        // while the outputs are off, so FOC's all-phases-UP configuration
-        // would be dropped if onEnter() ran first.
-        algorithm().onEnter();
+    invalidateCurrentMonitor();
+    velocity_ramp_needs_seed_ = true;
+    io_.in.drive_mode = mode;
+    pwm_interface_.enable(true);
+    algorithm().onEnter(); // Channel-state writes take effect only after enable().
+}
+
+int BldcController::motoringSign() const noexcept {
+    const auto speed = io_.out.pll.speed_steps_s;
+    if (speed == Profile::PllSpeed{}) return 1;
+    const bool backwards = speed < Profile::PllSpeed{};
+    const int direction = io_.out.hall.motionDirection();
+    if (backwards ? direction > 0 : direction < 0) return 0;
+    return backwards == (io_.in.drive_mode == DriveMode::REVERSE) ? 1 : -1;
+}
+
+bool BldcController::regeneration(Current current) const noexcept {
+    if (!(protection_ & NoRegen) || current == Current{}) return false;
+    const int motoring = motoringSign();
+    return current > Current{} ? motoring <= 0 : motoring >= 0;
+}
+
+void BldcController::suspendDrive() noexcept {
+    CriticalSection lock;
+    parkFromCarrier();
+}
+
+void BldcController::setDriveProtection(bool inhibited, bool service_brake, bool regen_allowed,
+                                        bool undervoltage_brake) noexcept {
+    const uint8_t flags = (inhibited ? Inhibit : 0) | (service_brake ? ServiceBrake : 0) |
+                          (regen_allowed ? 0 : NoRegen) | (undervoltage_brake ? UndervoltageBrake : 0);
+    setProtectionBits(Inhibit | ServiceBrake | NoRegen | UndervoltageBrake, flags);
+}
+
+void BldcController::setManualBrake(bool engaged) noexcept {
+    setProtectionBits(ManualBrake, engaged ? ManualBrake : 0);
+}
+
+void BldcController::setBoardTemperature(Temperature c) noexcept {
+    CriticalSection lock;
+    io_.in.temperature_c = c;
+    setProtectionBits(Overtemperature, c > limits_.max_temperature ? Overtemperature : 0);
+}
+
+void BldcController::setProtectionBits(uint8_t mask, uint8_t value) noexcept {
+    CriticalSection lock;
+    const uint8_t previous = protection_;
+    const uint8_t changed = (previous ^ value) & mask;
+    if (!changed) return;
+    const uint8_t next = previous ^ changed;
+    protection_ = next;
+    const bool stop_changed = bool(previous & stop_flags) != bool(next & stop_flags);
+    const bool handle_changed = bool(previous & handle_flags) != bool(next & handle_flags);
+    const bool regen_revoked = (changed & NoRegen) && (next & NoRegen);
+    if (stop_changed || handle_changed || (changed & UndervoltageBrake) ||
+        (regen_revoked && (brakingRequested() || io_.in.openLoop()))) {
+        const bool driving = io_.in.drive_mode != DriveMode::NEUTRAL && !io_.in.braking;
+        parkFromCarrier();
+        brake_from_drive_ = driving && (next & handle_flags) && !(next & (stop_flags | NoRegen));
+    } else if ((changed & NoRegen) && (regeneration(io_.in.target_current) || io_.in.target_current == Current{})) {
+        speed_pi_ready_ = false;
+        io_.in.target_current = {};
+        pi_speed_controller_.reset();
+        algorithm().reset();
     }
+}
+
+LIBECU_SLOW_PATH bool BldcController::updateBraking() noexcept {
+    const uint32_t epoch = suspension_;
+    if (!brakingRequested()) return false;
+    if ((protection_ & (stop_flags | NoRegen)) || !io_.in.is_running || pwm_cancelled_ ||
+        io_.out.hall.isFaulted()) return true;
+    const auto speed = io_.out.pll.speed_steps_s;
+    const bool backwards = speed < Profile::PllSpeed{};
+    const bool parking = requested_mode_ == DriveMode::PARKING;
+    const bool active = io_.in.braking;
+    const auto previous = io_.in.target_current;
+    const auto rps = divideByInteger<Speed>(numericAbs(speed), params_.num_poles * BLDC_NUM_PHASES);
+    const int rpm = roundInteger(scaleInteger<Speed>(rps, 60));
+    const bool low_voltage = protection_ & UndervoltageBrake;
+    const bool handle_moving = (active || brake_from_drive_) ? rpm > 44 : !backwards && rpm > 66;
+    if (!(parking || low_voltage || handle_moving) || !brakeMotionValid(backwards, parking) ||
+        (backwards ? previous < Current{} : previous > Current{}) || io_.out.measured_position > 5) {
+        if (active) suspendDrive();
+        brake_from_drive_ = false;
+        return true;
+    }
+
+    Current limit, step;
+    const uint32_t sector = io_.out.hall.periodOrdinal();
+    if (parking) {
+        // One amp per Hall sector travelled from this push's origin, plus rotor-speed damping.
+        const uint32_t travel = active ? std::min<uint32_t>(sector - parking_origin_, 15) : 0;
+        const auto damping = scaleInteger<Current>(number_v<Fraction, 1, 30>, rpm);
+        limit = std::min(number_v<Current, 15>, number<Current>(travel) + damping);
+        step = number_v<Current, 100, ActiveTiming::SPEED_PI_HZ>;
+    } else {
+        Current bus_floor = number_v<Current, -18>;
+        if (low_voltage) {
+            limit = scaleInteger<Current>(rps, 10); // 10 A per mechanical RPS towards rest.
+        } else {
+            int ma;
+            if (rpm < 220) ma = (rpm - 44) * 26800 / 176;
+            else if (rpm < 506) ma = 26800 + (rpm - 220) * 8900 / 286;
+            else ma = 35700 + (std::min(rpm, 550) - 506) * 35800 / 44;
+            limit = scaleInteger<Current>(number_v<Fraction, 1, 1000>, ma);
+            bus_floor = scaleInteger<Current>(number_v<Fraction, -18, 22>, std::min(rpm - 44, 22));
+        }
+        limit = std::min(service_brake_max, limit);
+        step = number_v<Current, 500, ActiveTiming::SPEED_PI_HZ>;
+        if (brake_bridge_current_ < bus_floor)
+            limit = std::min(limit, std::max(Current{}, numericAbs(previous) - step));
+    }
+    limit = std::min(limit, limits_.max_brake_current);
+#if LIBECU_SPEED_PI_CURRENT_CAP
+    limit = std::min(limit, protection_cap_);
+#endif
+    const auto amps = std::min(limit, numericAbs(previous) + step);
+    __asm__ volatile("" : : "m"(amps) : "memory");
+    CriticalSection lock;
+    if (epoch != suspension_ || pwm_cancelled_ || io_.out.hall.isFaulted() || io_.out.measured_position > 5 ||
+        !brakeMotionValid(backwards, parking)) return true;
+    if (!active && amps > Current{}) {
+        parking_origin_ = sector;
+        io_.in.braking = true;
+        applyDriveMode(parking ? DriveMode::PARKING : DriveMode::FORWARD);
+    }
+    if (io_.in.braking) io_.in.target_current = backwards ? amps : -amps;
+    return true;
 }
 
 void BldcController::setAccelerationRate(float rate_rps2) noexcept
@@ -682,7 +804,7 @@ LIBECU_SLOW_PATH bool BldcController::setSpeedPi(float kp, float ki) noexcept
 
     const auto& pi = pi_speed_controller_.native();
     const auto active = [&] {
-        return io_.in.drive_mode != DriveMode::NEUTRAL && io_.in.is_running &&
+        return io_.in.drive_mode != DriveMode::NEUTRAL && !io_.in.braking && io_.in.is_running &&
                io_.in.control_mode == ControlMode::CLOSED_LOOP_VELOCITY;
     };
     const auto publish = [&](const Kernel::Accumulator* integral) {
@@ -863,6 +985,7 @@ void BldcController::getPllBaseGains(float& kp, float& ki) const noexcept {
 void BldcController::start() noexcept
 {
     CriticalSection cs;
+    if (io_.in.is_running) return;
     invalidateCurrentMonitor();
     speed_pi_ready_ = false;
     if constexpr (motor_config::schedule_speed_pi) {
@@ -878,26 +1001,7 @@ void BldcController::start() noexcept
     io_.out.field.seed(io_.out.pll.angle_steps);
 #endif
 
-    // The inverter follows the *drive mode*, not the run flag.
-    //
-    // This used to call enable(true) unconditionally. io_.in.drive_mode is NEUTRAL at
-    // construction and gets there through the initialiser list, never through
-    // setDriveMode(), so nothing had ever called enable(false) - which left all
-    // six switches live from boot while the drive mode reported NEUTRAL. The
-    // only way to silence it was to cycle the mode to something non-NEUTRAL and
-    // back, because setDriveMode() is the sole caller of enable(false).
-    //
-    // Latent in six-step, where CCR=0 leaves the low side statically on: a DC
-    // short across the windings, wrong but inaudible. FOC made it obvious -
-    // onEnter() puts all three phases at 50 % duty, so the bridge modulates at
-    // 20 kHz and can be heard.
-    if (io_.in.drive_mode == DriveMode::NEUTRAL) {
-        pwm_interface_.enable(false);
-    } else {
-        pwm_interface_.enable(true);
-        // After enable(), for the reason given in setDriveMode()
-        algorithm().onEnter();
-    }
+    pwm_interface_.enable(false); // Starting the scheduler does not rearm the drive.
 
     // Reset target speed filters
     filtered_target_speed_ = Speed{};
@@ -909,12 +1013,8 @@ void BldcController::start() noexcept
 void BldcController::stop() noexcept
 {
     CriticalSection cs;
-    invalidateCurrentMonitor();
-    speed_pi_ready_ = false;
+    parkFromCarrier();
     io_.in.is_running = false;
-    io_.in.target_current = Current{};
-    algorithm().reset();
-    pwm_interface_.updateNativeDutyCycle(Duty{});
 
     io_.in.current_speed_rps = Speed{};
     io_.in.velocity_feedback_rps = Speed{};
@@ -925,7 +1025,7 @@ void BldcController::stop() noexcept
 
 MeasuredDqMonitor::Path MeasuredDqMonitor::path(const BldcController& motor, Path hardware) noexcept {
     if (motor.getHallFault() != HallFault::NONE) return Path::Unavailable;
-    if (motor.getDriveMode() == DriveMode::NEUTRAL)
+    if (motor.getEffectiveDriveMode() == DriveMode::NEUTRAL)
         return hardware == Path::GatesOff ? Path::GatesOff : Path::Unavailable;
     if (hardware != Path::Measuring || !motor.io().in.is_running) return Path::Unavailable;
 #if !LIBECU_OBSERVE_SIX_STEP_DQ
@@ -983,10 +1083,11 @@ void BldcController::synchronizeHallPosition(bool discard_tracking) noexcept
 {
     const uint8_t hall = hall_interface_.getPosition();
     io_.out.measured_position = hall;
-    const bool changed = io_.out.pll.getHallStateRaw() != hall;
+    const bool changed_at_rest = io_.out.pll.getHallStateRaw() != hall &&
+                                 io_.out.pll.speed_steps_s == Profile::PllSpeed{};
     if (hall <= 5) io_.out.pll.updateHall(hall);
     // Preserve a real PLL that is already tracking a coasting rotor.
-    if (discard_tracking || changed || hall > 5) {
+    if (discard_tracking || changed_at_rest || hall > 5) {
         io_.out.pll.reset();
 #if LIBECU_HALL_PERIOD_SPEED
         hall_period_.discard();
@@ -1064,14 +1165,14 @@ LIBECU_HOT_LOOP
 void BldcController::observeHall(bool guard_active, uint8_t position) noexcept {
     // Age Hall health once per PWM frame even without a new edge.
     io_.out.hall.tick(guard_active);
-    if (hall_update_pending_) {
+    if (hall_update_pending_ || (position != HALL_NOT_SAMPLED && position != io_.out.measured_position)) {
         hall_update_pending_ = false;
         // Share one decoded sample between the health monitor and the PLL.
         // This alone does not qualify a raw GPIO transition as stable.
         const uint8_t hall_state = position == HALL_NOT_SAMPLED ? hall_interface_.getPosition() : position;
         io_.out.hall.onPosition(hall_state, guard_active);
+        io_.out.measured_position = hall_state;
         if (hall_state <= 5) {
-            io_.out.measured_position = hall_state;
             io_.out.pll.updateHall(hall_state);
         } else {
             // Recheck an illegal GPIO code on the next PWM tick.
@@ -1091,7 +1192,7 @@ void BldcController::trackRotor(uint8_t position) noexcept {
     const auto& in = io_.in;
     auto& out = io_.out;
     const bool open = in.openLoop();
-    observeHall(!open && in.drive_mode != DriveMode::NEUTRAL && in.is_running, position);
+    observeHall(in.is_running && (brakingRequested() || (!open && requested_mode_ != DriveMode::NEUTRAL)), position);
     recordLoopStage(LoopStage::Hall);
     out.pll.updateTick();
 #if LIBECU_ENABLE_OPEN_LOOP

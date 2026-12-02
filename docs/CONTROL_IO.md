@@ -8,8 +8,9 @@ persist between calls.
 
 | Writer | Fields it updates |
 |---|---|
-| Command interface | `in.control_mode`, `in.drive_mode`, `in.algorithm`, speed/current demand and the prepared open-loop field rate. |
-| SysTick | `in.current_speed_rps`, `in.velocity_feedback_rps`, `in.temperature_c` and (in velocity mode) `in.target_current`. |
+| Command interface | Requested drive mode, `in.control_mode`, `in.algorithm`, traction demands and the prepared open-loop field rate. |
+| SysTick | `in.current_speed_rps`, `in.velocity_feedback_rps`, `in.temperature_c` and the current demand for velocity control or active braking. |
+| Drive mode and protection logic | Effective `in.drive_mode` and `in.braking`; a gate-off also clears the traction demands. |
 | Current interrupt | `out.measured_position`, `out.hall`, `out.pll`, `out.field` and `out.electrical`: shunts, bus voltage, d/q results, phase duties and saturation. |
 
 Setters validate and convert commands before publishing related values in
@@ -20,6 +21,27 @@ compiled-out selection and leave the PWM and regulator state intact.
 (see the [port configuration](PORTING_GUIDE.md#1-port-boundary)).
 On STM32, the speed PI runs at 1 kHz by default; filtered mechanical feedback,
 temperature, the setpoint ramp, scheduled gains and the rolling integral limit update at 100 Hz.
+
+## Requested and effective drive modes
+
+`getDriveMode()` and [`AT+DMODE?`](AT_COMMANDS.md#drive-mode-atdmode) report the
+requested mode. `getEffectiveDriveMode()` reads `io().in.drive_mode`, the mode
+the current loop actually executes. For example, with PARKING selected, the
+effective mode is NEUTRAL at rest and PARKING while resisting a push. A
+suspended drive may still have FORWARD or REVERSE selected. The service and
+undervoltage brakes use the FORWARD coordinate frame for both wheel directions.
+
+`in.braking` means a parking or protective brake is active. The controller then
+uses the Hall/PLL rotor angle and FOC (`in.usesFoc()` is true and `in.openLoop()`
+is false), independent of the traction settings in `in.control_mode` and
+`in.algorithm`. Read `in.target_current` for the actual brake demand.
+
+`suspendDrive()` gates off the bridge and clears the speed demand, current
+demand and PI history. Releasing a stop does not rearm traction: the caller
+must request a direction and supply a fresh demand. To publish an input sampled
+outside a critical section, read `driveSuspension()` before sampling, then
+compare it again under the lock used to rearm and commit. If the sequence
+changed, a gate-off intervened: discard that sample.
 
 ## Which signal drives the motor?
 
@@ -35,7 +57,7 @@ for the outer PI's speed error, scheduled gains and rolling integral limit.
 The monitor and standstill gates retain the independently filtered PLL speed.
 The Hall capture IRQ dates transitions; period arithmetic and filtering run
 at 100 Hz. See the [speed and current cascade](software.md#speed-loop-tuning).
-`NEUTRAL` clears the drive demands while acquisition can continue tracking it.
+With the bridge off, acquisition can continue tracking the coasting rotor.
 
 Six-step regulates the conducting shunt; FOC regulates d/q current. `v_d`,
 `v_q` and phase duties are outputs. Reads and writes of the former `AT+EMODE`

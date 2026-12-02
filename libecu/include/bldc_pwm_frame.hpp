@@ -22,10 +22,20 @@ LIBECU_HOT_LOOP bool BldcController::pwmInterruptHandler(Adc& adc, Pwm& pwm, uin
     adc.readNativeCurrents(e.i_u, e.i_v, e.i_w);
     e.bus_voltage = adc.readNativeBusVoltage();
     recordLoopStage(LoopStage::Currents);
+    const bool overvoltage = e.bus_voltage > limits_.max_voltage;
+    if (overvoltage != bool(protection_ & Overvoltage))
+        setProtectionBits(Overvoltage, overvoltage ? Overvoltage : 0);
     const bool open = in.openLoop();
-    if ((!open && out.hall.isFaulted() && in.drive_mode != DriveMode::NEUTRAL) ||
-        e.bus_voltage > limits_.max_voltage) {
-        parkFromCarrier();
+    if (in.drive_mode != DriveMode::NEUTRAL) {
+        const bool invalid_sector = out.measured_position > 5 && (in.braking || params_.suspend_on_invalid_hall);
+        const bool backwards = in.target_current > Current{} ||
+            (in.target_current == Current{} && out.pll.speed_steps_s < Profile::PllSpeed{});
+        if ((!open && (out.hall.isFaulted() || invalid_sector)) ||
+            (in.braking && !brakeMotionValid(backwards, in.drive_mode == DriveMode::PARKING))) {
+            parkFromCarrier();
+        } else if (regeneration(in.target_current)) {
+            io_.in.target_current = {};
+        }
     }
     recordLoopStage(LoopStage::Dispatch);
     if (pwm_cancelled_) return false;

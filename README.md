@@ -103,6 +103,8 @@ current regulation, Hall/PLL feedback, filtering and voltage limiting.
   consistent anti-windup: [geometry and duty margins](docs/software.md#polygon-voltage-limiting)
 - **6-step trapezoidal control** with Hall sensor position feedback
 - **Closed-loop speed control** using PI algorithm
+- **Parking brake** on both STM32 ports: [`AT+DMODE=3`](docs/AT_COMMANDS.md#drive-mode-atdmode)
+  resists a push in either direction with Hall-tracked FOC and leaves the bridge off at rest.
 - **Modular architecture** allowing easy porting to other MCUs
 - **PWM-clocked open-loop field**: `AT+SPD` uses mechanical RPS in both directions;
   Hall speed/position telemetry remains physical feedback in open-loop mode
@@ -130,8 +132,12 @@ describes how the board's sampling clocks are used.
 ### Fault handling
 
 The controller parks the bridge on excessive bus voltage, overtemperature or
-a Hall fault during Hall-controlled drive. The port owns acquisition freshness
-and bridge protection. For the F410's hardware break, raw-current trip, undervoltage
+a Hall fault during Hall-controlled drive. A board can also inhibit traction,
+request braking or forbid regeneration. Releasing a stop does not restore an
+old speed or current demand; see
+[requested and effective drive modes](docs/CONTROL_IO.md#requested-and-effective-drive-modes).
+The port owns acquisition freshness and bridge protection. For the F410's
+hardware break, raw-current trip, undervoltage
 threshold and latched fault bits, see the [board guide](docs/NUCLEO_F410RB_IHM08M1.md#hardware-overcurrent-protection).
 
 ## Build Instructions

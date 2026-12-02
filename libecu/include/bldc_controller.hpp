@@ -54,9 +54,8 @@ struct MotorControlParams {
      * @brief Thermal cut-out, degrees Celsius
      *
      * Above this the drive goes to NEUTRAL, the same way over-voltage does.
-     * The trip does not latch and there is no hysteresis: while the sensor
-     * still reads hot every 100 Hz tick re-asserts NEUTRAL, so re-arming with
-     * AT+DMODE only takes once it has actually cooled below the limit.
+     * The bridge stays off while hot. Cooling releases this inhibit but does
+     * not restore the old traction command or change the requested mode.
      *
      * Checked against AdcInterface::readTemperature(), which returns
      * TEMPERATURE_INVALID_C when the NTC reads open - that never trips, so a
@@ -122,6 +121,8 @@ struct MotorControlParams {
     PiParameters foc_current_regulator;
     bool shape_velocity_error = false; ///< Apply the motor's transient-error calibration in velocity mode.
     bool schedule_speed_pi = false; ///< Use the motor's speed-dependent gains until an explicit setSpeedPi().
+    float max_brake_current = 0.0f; ///< Independent braking rating in A; 0 uses max_current.
+    bool suspend_on_invalid_hall = false; ///< Suspend closed-loop traction on a single invalid sample.
 };
 
 /**
@@ -211,7 +212,7 @@ public:
     /**
      * @brief Atomically publish a prepared rate and target, preserving the current phase
      * @param prepared Command produced by this controller
-     * @return false for an invalid/foreign command or a drive currently in NEUTRAL
+     * @return false for an invalid/foreign command or while traction is suspended or overridden
      */
     bool commitNativeTargetSpeed(const PreparedTargetSpeed& prepared) noexcept;
     /**
@@ -230,7 +231,7 @@ public:
     /**
      * @brief Set control mode (mechanical/commutation strategy)
      * @param mode Control mode
-     * @return false for an unknown or disabled mode, without changing the drive.
+     * @return false if the selected build or active drive permissions do not support the mode.
      */
     bool setControlMode(ControlMode mode) noexcept;
 
@@ -249,7 +250,7 @@ public:
      */
     bool setAlgorithm(DriveAlgorithm algorithm) noexcept;
 
-    /// @brief Currently selected electrical algorithm
+    /// @brief Electrical algorithm selected for traction; a protective brake always uses FOC.
     DriveAlgorithm getAlgorithm() const noexcept;
     /** @brief Next active FOC's discarded phase, or -1 for other modes.
      *  @note Read under current-ISR ownership, before pwmInterruptHandler().
@@ -294,8 +295,8 @@ public:
     float getFocAngleOffsetDeg() const noexcept;
 
     /**
-     * @brief Set motor drive mode
-     * @param mode Rotation mode
+     * @brief Request a drive mode; the bridge remains subject to braking and protection.
+     * @param mode FORWARD, REVERSE, NEUTRAL or motion-dependent PARKING
      */
     void setDriveMode(DriveMode mode) noexcept;
 
@@ -373,12 +374,29 @@ public:
     bool setPllGains(float kp, float ki) noexcept;
 
     /**
-     * @brief Get current drive mode
-     * @return Current drive mode
+     * @brief Get the requested drive mode, including while the bridge is off
+     * @return Last selected FORWARD, REVERSE, NEUTRAL or PARKING
      */
     // One volatile scalar load is atomic on supported Cortex-M targets. Keep
     // this in the caller's optimization domain, including size-optimized code.
-    DriveMode getDriveMode() const noexcept { return io_.in.drive_mode; }
+    DriveMode getDriveMode() const noexcept { return requested_mode_; }
+    /** @brief Execution mode; NEUTRAL while suspended or coasting in PARKING. */
+    DriveMode getEffectiveDriveMode() const noexcept { return io_.in.drive_mode; }
+    /** @brief Gate-off sequence for checking whether a pending traction input is still current. */
+    uint32_t driveSuspension() const noexcept { return suspension_; }
+    /** @brief Whether an inhibit or service brake is overriding ordinary traction. */
+    bool driveProtectionActive() const noexcept { return protection_ & (stop_flags | brake_flags); }
+    /** @brief Gate off and discard all setpoints, retaining the requested mode. */
+    void suspendDrive() noexcept;
+    /** @brief Publish the board's independent drive and braking permissions in one transaction. */
+    void setDriveProtection(bool inhibited, bool service_brake, bool regen_allowed,
+                            bool undervoltage_brake = false) noexcept;
+    /** @brief Publish a manual brake contact independently of the board's protection inputs. */
+    void setManualBrake(bool engaged) noexcept;
+    /** @brief Publish measured, filtered DC-link current in amperes; negative current is regeneration. */
+    void setBrakeBridgeCurrent(Current amps) noexcept { brake_bridge_current_ = amps; }
+    /** @brief Publish a calibrated temperature in degrees Celsius and apply its configured cut-out. */
+    void setBoardTemperature(Temperature c) noexcept;
 
     /**
      * @brief Get the effective speed PI gains (last sampled pair while scheduling)
@@ -468,6 +486,34 @@ private:
 #if LIBECU_SPEED_PI_CURRENT_CAP
     Current protection_cap_{};
 #endif
+    enum : uint8_t {
+        Inhibit = 1, ServiceBrake = 2, NoRegen = 4, UndervoltageBrake = 8,
+        Overvoltage = 16, Overtemperature = 32, ManualBrake = 64
+    };
+    static constexpr uint8_t stop_flags = Inhibit | Overvoltage | Overtemperature;
+    static constexpr uint8_t handle_flags = ServiceBrake | ManualBrake;
+    static constexpr uint8_t brake_flags = handle_flags | UndervoltageBrake;
+    volatile uint8_t protection_ = 0;
+    volatile DriveMode requested_mode_ = DriveMode::NEUTRAL;
+    volatile uint32_t suspension_ = 0;
+    Current brake_bridge_current_{};
+    uint32_t parking_origin_ = 0;
+    bool brake_from_drive_ = false;
+    Profile::PllSpeed parking_threshold_{};
+    bool brakingRequested() const noexcept {
+        return (protection_ & brake_flags) || requested_mode_ == DriveMode::PARKING;
+    }
+    bool brakeMotionValid(bool backwards, bool parking) const noexcept {
+        const auto speed = io_.out.pll.speed_steps_s;
+        const auto threshold = parking ? parking_threshold_ : number_v<Profile::PllSpeed, 1, 10>;
+        const int direction = io_.out.hall.motionDirection();
+        return backwards ? speed < -threshold && direction <= 0 : speed > threshold && direction >= 0;
+    }
+    void setProtectionBits(uint8_t mask, uint8_t value) noexcept;
+    bool updateBraking() noexcept;
+    int motoringSign() const noexcept;
+    bool regeneration(Current current) const noexcept;
+    void applyDriveMode(DriveMode mode) noexcept;
 
 #if LIBECU_ENABLE_SIX_STEP
     SixStepAlgorithm six_step_;
@@ -478,7 +524,7 @@ private:
     MotorControlParams params_;
     struct NativeLimits {
         Duty max_duty{};
-        Current max_current{}, min_current{};
+        Current max_current{}, min_current{}, max_brake_current{};
         Voltage max_voltage{};
         Temperature max_temperature{};
         Speed max_speed{};

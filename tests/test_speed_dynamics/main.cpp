@@ -220,7 +220,7 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
             io.sector = uint8_t((next % 6 + 6) % 6);
             motor.hallEdgeInterruptHandler();
         }
-        need(motor.pwmInterruptHandler() && io.enabled && motor.getDriveMode() == DriveMode::FORWARD,
+        need(motor.pwmInterruptHandler() && io.enabled && motor.getEffectiveDriveMode() == DriveMode::FORWARD,
              "unexpected park");
         need(std::isfinite(wheel.n) && std::abs(wheel.n) <= BLDC_MAX_SPEED, "unbounded wheel");
     }

@@ -46,6 +46,8 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     motor_params.max_duty_cycle = board_info.max_duty_cycle;
     motor_params.max_current = std::min(board_info.max_drive_current_a, BLDC_MAX_CURRENT);
     motor_params.min_current = BLDC_MIN_CURRENT;
+    motor_params.max_brake_current = std::min(board_info.max_brake_current_a, BLDC_MAX_CURRENT);
+    motor_params.suspend_on_invalid_hall = board_info.suspend_on_invalid_hall;
     motor_params.max_voltage = board_info.max_bus_voltage;
     motor_params.max_temperature_c = BLDC_MAX_TEMPERATURE;
     motor_params.max_speed_rps = BLDC_MAX_SPEED;
@@ -189,6 +191,44 @@ int main(void)
         board.fail();
     }
 
+#ifdef THROTTLE_BRAKE_CONTROL
+    uint32_t manual_suspension = motor_controller.driveSuspension();
+    bool needs_idle = motor_controller.driveProtectionActive();
+    const auto update_manual = [&]() noexcept {
+        motor_controller.setManualBrake(board.brakeEngaged());
+        const uint32_t sampled = motor_controller.driveSuspension();
+        NativeDuty throttle{};
+        bool valid = board.readManualThrottle(throttle) &&
+                     throttle >= NativeDuty{} && throttle <= libecu::number_v<NativeDuty, 1>;
+        const bool idle = throttle <= native_deadband;
+        libecu::BldcController::PreparedTargetSpeed speed;
+        if (valid && !idle) {
+            const auto target = libecu::multiplyTo<NativeSpeed>(throttle - native_deadband, native_max_speed);
+            valid = motor_controller.prepareNativeTargetSpeed(target, speed);
+        }
+
+        libecu::CriticalSection lock;
+        const uint32_t suspension = motor_controller.driveSuspension();
+        if (suspension != manual_suspension) needs_idle = true;
+        manual_suspension = suspension;
+        if (motor_controller.driveProtectionActive() || motor_controller.getDriveMode() == libecu::DriveMode::PARKING) {
+            needs_idle = true;
+            return;
+        }
+        if (!valid || sampled != suspension || (needs_idle && !idle)) {
+            needs_idle = true;
+            if (motor_controller.getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL) motor_controller.suspendDrive();
+            return;
+        }
+        needs_idle = false;
+        motor_controller.setControlMode(libecu::ControlMode::CLOSED_LOOP_VELOCITY);
+        const auto wanted = idle ? libecu::DriveMode::NEUTRAL : libecu::DriveMode::FORWARD;
+        motor_controller.setDriveMode(wanted);
+        if (idle) manual_suspension = motor_controller.driveSuspension();
+        else motor_controller.commitNativeTargetSpeed(speed, lock);
+    };
+#endif
+
     libecu::CommandProcessor& console = board.createConsole(motor_controller);
 
     if (!board.startCurrentLoop(motor_controller, console)) {
@@ -206,50 +246,7 @@ int main(void)
         // motor control loop
         if (board.takeControlTick()) {
 #ifdef THROTTLE_BRAKE_CONTROL
-            const libecu::ControlMode control_mode = motor_controller.io().in.control_mode;
-            // Reads the throttle sampled during the last control tick, not the
-            // hardware. The board port owns ADC scheduling, including any
-            // sharing with the NTC. See Board::readThrottle().
-            //
-            // Taken once per tick, normalised, and scaled below into the
-            // speed demand.
-            const NativeDuty throttle = board.readNativeThrottle();
-
-            // The throttle is a velocity demand, so the controller is held in
-            // closed-loop velocity for as long as this input owns the drive -
-            // including back out of any mode set by commands. setControlMode()
-            // ignores a no-op itself; reading only the mode avoids converting
-            // a full status snapshot or entering a critical section.
-            if (control_mode != libecu::ControlMode::CLOSED_LOOP_VELOCITY) {
-                motor_controller.setControlMode(libecu::ControlMode::CLOSED_LOOP_VELOCITY);
-            }
-
-            // A closed throttle parks the drive rather than holding a zero
-            // setpoint with the bridge live; anything past the dead-band
-            // engages it forward.
-            //
-            // Edge-triggered against the controller's own mode, because
-            // setDriveMode() is not idempotent: the non-NEUTRAL path runs
-            // algorithm().onEnter(), which under FOC re-arms all three phases
-            // at 50 % duty. Calling it every tick would keep resetting the
-            // loop it is supposed to be driving.
-            const libecu::DriveMode wanted = (throttle <= native_deadband)
-                                                 ? libecu::DriveMode::NEUTRAL
-                                                 : libecu::DriveMode::FORWARD;
-            if (motor_controller.getDriveMode() != wanted) {
-                motor_controller.setDriveMode(wanted);
-            }
-
-            if (wanted != libecu::DriveMode::NEUTRAL) {
-                if (board.brakeEngaged()) {
-                    motor_controller.brakeToZeroSpeed();
-                } else {
-                    const NativeDuty demand = throttle - native_deadband;
-                    motor_controller.setNativeTargetSpeed(libecu::multiplyTo<NativeSpeed>(demand, native_max_speed));
-                }
-            } else {
-                motor_controller.setNativeTargetSpeed(NativeSpeed{});
-            }
+            update_manual();
 #endif
 
             console.onControlTick();

@@ -27,6 +27,10 @@ for profile in float fixed; do
                 echo "Drive current cap: profile=$profile motor=$motor manual=$manual board=$drive_limit A"
                 TEST_BOARD_DRIVE_LIMIT_A=$drive_limit "$build_dir/test"
             done
+            for brake_limit in 4.5 60; do
+                echo "Separate brake current cap: profile=$profile motor=$motor manual=$manual board=$brake_limit A"
+                TEST_BOARD_BRAKE_LIMIT_A=$brake_limit "$build_dir/test"
+            done
         done
     done
 done

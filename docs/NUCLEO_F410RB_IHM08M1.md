@@ -233,9 +233,11 @@ R181 are shown explicitly. It is a known schematic omission, not an
 alternative pinout.
 
 By default the AT console controls the drive. The `--throttle` build option
-enables the potentiometer as the speed demand and B1 as a brake (zero speed
-command with the bridge still enabled). That option can spin the motor at
-power-up if the pot is open — use the stock AT build for first bring-up.
+enables the potentiometer as the speed demand and B1 as the service brake.
+Pressing B1 clears traction and requests Hall-tracked FOC braking. After
+releasing B1, return the pot to idle before opening it again. The manual
+build can spin the motor at power-up if the pot is open — use the stock AT
+build for first bring-up.
 
 ### Hall
 
@@ -488,7 +490,7 @@ powered from the Nucleo 3.3 V. The commands above are shown without
 transport framing: the UART expects `AT+...*CRC16\r\n`, encoded by
 `frame()` in `utility/ecu.py`.
 
-Leave the drive parked after every bench session:
+Leave the drive in NEUTRAL after every bench session:
 
 ```
 AT+SPD=0

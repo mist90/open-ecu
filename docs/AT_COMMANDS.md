@@ -185,8 +185,9 @@ commands retain normal PI control, even at standstill.
 
 Set the torque-current demand in TORQUE or OPEN_LOOP, or read the active current
 target. In VELOCITY the next active speed PI step overwrites a manual current
-setting. In NEUTRAL the drive clears the target and ignores new current and
-speed demands, even though well-formed writes in range receive `OK`.
+setting. NEUTRAL, PARKING and protective stops discard traction demands.
+Well-formed `SPD` and `CUR` writes in range still receive `OK`; they are not
+stored for later. During active braking `AT+CUR?` reads the brake's current target.
 
 | | |
 |---|---|
@@ -198,9 +199,9 @@ speed demands, even though well-formed writes in range receive `OK`.
 
 The AT setter accepts −6 to +6 A; the controller also clamps to its configured
 motor/board limits. The velocity PI can use the configured limits reported by
-`AT+MAXVALS?`, independently of the AT setter range. Current is signed relative
-to `AT+DMODE`. FOC can request braking torque with negative current; the
-six-step PI can reduce duty to zero but cannot apply negative duty.
+`AT+MAXVALS?`, independently of the AT setter range. Traction current is signed
+relative to FORWARD or REVERSE. FOC can request braking torque with negative
+current; the six-step PI can reduce duty to zero but cannot apply negative duty.
 
 **Examples:**
 
@@ -244,8 +245,7 @@ rate applies from the next control tick.
 > internal. Watch `cur_speed` for wheel response. In an earlier MOTOR_1 bench test stepping to 5 RPS:
 > `ACC=1` gives 0.99 RPS/s, `ACC=4` gives 4.7 RPS/s, `ACC=0` gives 25.6 RPS/s.
 
-Note that `AT+SPD` is ignored entirely while `DMODE=2` (NEUTRAL), so a ramp
-cannot be observed there.
+`AT+SPD` is ignored in NEUTRAL and PARKING, so no speed ramp runs there.
 
 **Keep it below what the PLL can follow.** The steady-state PLL tracking error
 during a ramp is `e_ss = α / ki` steps (α in steps/s², 1 RPS/s = 120 steps/s² on
@@ -279,7 +279,9 @@ Set or read the mechanical control mode.
 | 1 | VELOCITY | The speed PI compares `SPD` with measured rotor speed and supplies the current demand. |
 | 2 | TORQUE | `CUR` sets current directly; the field follows rotor feedback. |
 
-`AT+MODE=0` returns `ERROR` if the build omits open loop.
+`AT+MODE=0` returns `ERROR` if the build omits open loop. Open-loop traction
+cannot run while the board forbids regeneration. During protective braking,
+`MODE` changes only the selection for subsequent traction.
 
 **Examples:**
 
@@ -313,6 +315,8 @@ If the build omits six-step, `AT+ALGO?` reports `1`. `AT+ALGO=0` and
 both reads and writes of `AT+CPID` return `ERROR` without changing the drive.
 Both STM32 ports enable six-step and open loop by default; the
 [port configuration](PORTING_GUIDE.md#1-port-boundary) describes the two switches.
+`AT+ALGO?` reports the algorithm selected for traction. Parking and protective
+braking always use FOC with physical rotor feedback, even if six-step is selected.
 
 > **Switch at standstill or in NEUTRAL.** Changing algorithm is a step change
 > in the applied voltage — the outgoing algorithm's integrators are cleared and
@@ -366,7 +370,7 @@ produce little torque or accelerate the rotor the wrong way.
 
 ### Drive Mode (AT+DMODE)
 
-Set or read the motor rotation direction.
+Set or read the **requested** drive mode. Both STM32 ports support all four values by default.
 
 | | |
 |---|---|
@@ -379,7 +383,32 @@ Set or read the motor rotation direction.
 |-------|------|-------------|
 | 0 | FORWARD | Forward rotation |
 | 1 | REVERSE | Reverse rotation |
-| 2 | NEUTRAL | Coast, no drive |
+| 2 | NEUTRAL | Coast; no traction request. |
+| 3 | PARKING | Resist wheel motion in either direction; no holding current at rest. |
+
+In PARKING the bridge stays off for wheel speeds up to **0.1 mechanical RPS**
+(6 RPM) in either direction.
+Above that speed, FOC uses the Hall-derived rotor angle to apply opposing
+current, up to **15 A** or the configured brake-current limit, whichever is
+lower. There is no fixed holding angle or host current setpoint.
+
+```
+> AT+DMODE=3*AA48\r\n
+< OK\r\n
+> AT+DMODE?*5F61\r\n
+< +DMODE:3\r\n
+```
+
+The readback does not indicate whether the bridge is energized. For example,
+it remains `3` with the wheel stationary, or `0` if a board protection suspends
+forward traction. A board brake can also act on a coasting wheel. After a stop
+clears, select `FORWARD` or `REVERSE` again, then send the new demand (`SPD`
+for velocity, `CUR` for torque, both for open loop).
+
+The monitor's **Requested Drive Mode** selector can resend the same direction.
+It disables the speed and current controls in NEUTRAL and PARKING. When you
+select PARKING it displays that selection only after `AT+DMODE?` confirms it:
+older firmware returns `ERROR` for the write and retains its previous selection.
 
 ### Speed PI Parameters (AT+SPID)
 
@@ -472,21 +501,21 @@ Response fields in order:
 |-------|------|-------------|
 | ctrl_mode | int | Control mode (0=OPEN_LOOP, 1=VELOCITY, 2=TORQUE) |
 | 1 | int | Legacy field 2: always the literal `1` for wire compatibility. |
-| speed | float | Filtered mechanical rotor speed in RPS, signed relative to the drive direction; not the speed command. |
+| speed | float | Filtered mechanical rotor speed in RPS, signed relative to the effective drive direction; not the speed command. |
 | target_cur | float | Target current in Amperes |
 | duty | float | Six-step applied duty, or FOC modulation depth when enabled (see below). |
 | bus_volt | float | Bus voltage in Volts |
-| algo | int | Drive algorithm (0=SIX_STEP, 1=FOC) |
-| id | float | Measured d-axis current in Amperes (0 in six-step) |
-| iq | float | Measured q-axis current in Amperes (0 in six-step) |
+| algo | int | Selected traction algorithm (0=SIX_STEP, 1=FOC), as in `AT+ALGO?`. |
+| id | float | Measured d-axis current in amperes (0 while running six-step). |
+| iq | float | Measured q-axis current in amperes (0 while running six-step). |
 | angle_e | float | Electrical angle used by the algorithm, degrees |
 
 `+STATUS`, `+TM` and `+OSC` report the same scalar duty: the applied duty for
 six-step, or the modulation depth derived from `Ud`, `Uq` and the DC bus on
-the 100-Hz tick for FOC. It reads zero in NEUTRAL or if the controller is
-not running. With `LIBECU_FOC_DUTY_TELEMETRY=0`, only the FOC scalar is suppressed; FOC still
-updates all three phase duties each current tick. Field positions have not
-changed.
+the 100-Hz tick for FOC. It reads zero when the effective drive mode is NEUTRAL
+or the controller is not running. With `LIBECU_FOC_DUTY_TELEMETRY=0`, only the
+FOC scalar is suppressed; FOC still updates all three phase duties each current
+tick. Field positions have not changed.
 
 **Example:**
 
@@ -515,7 +544,10 @@ Response fields in order (all printed with 2 decimals):
 | max_current | float | `max_current` -- maximum current in Amperes |
 | max_voltage | float | `max_voltage` -- maximum bus voltage in Volts |
 | max_duty | float | `max_duty_cycle` -- maximum duty cycle (0.0-1.0) |
-| max_temp | float | `max_temperature_c` -- thermal cut-out in degrees Celsius. Above it the drive goes to NEUTRAL, the same way over-voltage does |
+| max_temp | float | `max_temperature_c` -- thermal cut-out in degrees Celsius. Above it the bridge switches off, as on overvoltage. |
+
+`min_current` and `max_current` are the traction-current rails. A protective
+brake uses a [separate current limit](software.md#parking-and-protective-braking).
 
 **Example:**
 
@@ -559,7 +591,7 @@ Each line is a newline-terminated tuple (uses `\n` only, not `\r\n`):
 | meas_cur | float | Measured current in amperes. Builds with `LIBECU_RAW_CURRENT_TELEMETRY` report the latest sample; other builds apply the configured low-pass filter. Use `AT+OSC` for consecutive unfiltered current samples. |
 | bus_volt | float | Bus voltage in Volts |
 | pll_angle | float | PLL rotor angle in steps (0.0-6.0, one electrical period) |
-| temp | float | NTC temperature in degrees Celsius (G431 PB14, F410 PC2). `-273.0` means an invalid reading. Above `max_temperature_c` (see [AT+MAXVALS](#maximum-values-atmaxvals)) the drive trips to NEUTRAL. |
+| temp | float | NTC temperature in degrees Celsius (G431 PB14, F410 PC2). `-273.0` means an invalid reading. Above `max_temperature_c` (see [AT+MAXVALS](#maximum-values-atmaxvals)) the bridge switches off. |
 
 `temp` was appended after the other nine fields, so a parser that splits on `;` and
 reads the first nine still works. Prefer `len(fields) >= 9` over `== 9`.
@@ -778,10 +810,9 @@ The two scores are the useful numbers, because each is directly comparable to it
   it with `abs(+TM:cur_speed) × 6 × pole_pairs`; `cur_speed` alone is in
   mechanical RPS. A large discrepancy can indicate missing or spurious edges.
 
-A latched Hall fault parks the bridge in Hall-controlled modes. Re-enabling
-those modes while the fault remains latched causes the next current tick to
-park the bridge again. The monitor also observes Hall in open loop, where the
-generated field does not use that feedback.
+A latched Hall fault prevents Hall-controlled traction and braking. The
+monitor also observes Hall during open-loop traction, where the generated
+field does not use that feedback.
 
 ## Clear Hall Fault (AT+HCLEAR)
 
@@ -792,7 +823,8 @@ Release a latched Hall fault and zero the monitor's accumulators. Use after deal
 | **Command** | `AT+HCLEAR*<CRC>\r\n` |
 | **Response** | `OK\r\n` |
 
-The drive stays in `NEUTRAL` after clearing - re-enable it with `AT+DMODE`.
+Clearing a Hall fault does not restore traction. To resume, reselect the drive
+direction with `AT+DMODE`, then send a fresh demand.
 
 ## PLL Gain Tuning (AT+PLLID)
 
@@ -858,7 +890,7 @@ ERROR\r\n
 | `AT+ACC?` | Query | -- | `+ACC:4.00` |
 | `AT+MODE=<val>` | Set | 0, 1, 2 | `OK` |
 | `AT+MODE?` | Query | -- | `+MODE:1` |
-| `AT+DMODE=<val>` | Set | 0, 1, 2 | `OK` |
+| `AT+DMODE=<val>` | Set | 0, 1, 2, 3 | `OK` |
 | `AT+DMODE?` | Query | -- | `+DMODE:0` |
 | `AT+SPID=<kp>,<ki>` | Set | two finite floats | `OK` |
 | `AT+SPID?` | Query | -- | `+SPID:0.050,1.000` |

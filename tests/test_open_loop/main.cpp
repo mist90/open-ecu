@@ -340,7 +340,7 @@ static void testInvalidHall() {
     Adc adc;
     hall.position = 0xFF;
     BldcController motor(pwm, hall, params(), &adc);
-    HallMonitorParams monitor;
+    auto monitor = HallMonitor{}.getParameters();
     monitor.invalid_persist_time_us = 100;
     motor.setHallMonitorParams(monitor);
     motor.initialize();
@@ -349,11 +349,12 @@ static void testInvalidHall() {
     motor.setDriveMode(DriveMode::FORWARD);
     motor.setTargetSpeed(1.0f);
     for (unsigned tick = 0; tick < 1000; ++tick) motor.pwmInterruptHandler();
-    check(pwm.enabled && motor.getDriveMode() == DriveMode::FORWARD,
+    check(pwm.enabled && motor.getEffectiveDriveMode() == DriveMode::FORWARD,
           "open-loop commutation remains available without valid Hall feedback");
     motor.setControlMode(ControlMode::CLOSED_LOOP_TORQUE);
     for (unsigned tick = 0; tick < 10; ++tick) motor.pwmInterruptHandler();
-    check(!pwm.enabled && motor.getDriveMode() == DriveMode::NEUTRAL,
+    check(!pwm.enabled && motor.getDriveMode() == DriveMode::FORWARD &&
+          motor.getEffectiveDriveMode() == DriveMode::NEUTRAL,
           "Hall protection takes effect when physical feedback controls commutation");
 }
 
