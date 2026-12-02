@@ -17,6 +17,14 @@ Keep the application in `libecu/src/main.cpp` and implement a board factory in
   `ActivePiProfile` and a distinguishable firmware version.
 - Implement the PWM, Hall and ADC interfaces under `libecu/hal/<platform>/`.
 
+The controller defaults to supporting both open-loop field generation and
+six-step commutation. A port can independently define `LIBECU_ENABLE_OPEN_LOOP`
+or `LIBECU_ENABLE_SIX_STEP` to `0` in its `ecu_config.hpp`. Use the same values
+in every translation unit: they change the layout of `MotorIo` and the controller.
+With six-step omitted, the drive starts in FOC and the port can omit
+`six_step_algorithm.cpp` from its link. With open loop omitted, closed-loop
+velocity and torque still use Hall/PLL tracking and no field generator is built.
+
 `BoardInfo` contains hardware facts: PWM/control rates, nominal and maximum
 bus voltage, requested and actual dead time, positive drive-current and duty/modulation limits, the
 low-side-clamped PWM choice and `current_feedback_filter_hz` for the current

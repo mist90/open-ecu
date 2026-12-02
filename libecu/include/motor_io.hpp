@@ -6,14 +6,24 @@
 #include "motor_types.hpp"
 #include "motor_pll.hpp"
 #include "hall_monitor.hpp"
+#ifndef LIBECU_ENABLE_OPEN_LOOP
+#define LIBECU_ENABLE_OPEN_LOOP 1
+#endif
+#ifndef LIBECU_ENABLE_SIX_STEP
+#define LIBECU_ENABLE_SIX_STEP 1
+#endif
+#if LIBECU_ENABLE_OPEN_LOOP
 #include "open_loop_phase.hpp"
+#endif
 
 namespace libecu {
 enum class ControlMode : uint8_t {
     OPEN_LOOP = 0, CLOSED_LOOP_VELOCITY = 1, CLOSED_LOOP_TORQUE = 2
 };
 
+#if LIBECU_ENABLE_OPEN_LOOP
 using MotorField = OpenLoopPhase<ActiveNumericProfile, ActiveTiming::CURRENT_HZ>;
+#endif
 
 /** Commands and slow samples delivered by the foreground / SysTick.
  * Setters publish native values under a short CriticalSection. */
@@ -21,10 +31,12 @@ struct MotorInput {
     using P = ActiveNumericProfile;
     P::Speed target_speed_rps{};
     P::Current target_current{};
+#if LIBECU_ENABLE_OPEN_LOOP
     MotorField::PreparedRate field_rate{};
+#endif
     volatile DriveMode drive_mode = DriveMode::NEUTRAL;
     ControlMode control_mode = ControlMode::CLOSED_LOOP_VELOCITY;
-    DriveAlgorithm algorithm = DriveAlgorithm::SIX_STEP;
+    DriveAlgorithm algorithm = LIBECU_ENABLE_SIX_STEP ? DriveAlgorithm::SIX_STEP : DriveAlgorithm::FOC;
     bool is_running = false;
 
     P::Speed current_speed_rps{};  // 100 Hz stock PLL: telemetry and drive guards, relative to drive_mode.
@@ -33,6 +45,9 @@ struct MotorInput {
     P::Duty foc_modulation{};      // Slow telemetry derived from a coherent dq/bus sample.
 #endif
     P::Speed velocity_feedback_rps{}; // Filtered mechanical feedback for the outer speed PI.
+
+    bool openLoop() const noexcept { return LIBECU_ENABLE_OPEN_LOOP && control_mode == ControlMode::OPEN_LOOP; }
+    bool usesFoc() const noexcept { return !LIBECU_ENABLE_SIX_STEP || algorithm == DriveAlgorithm::FOC; }
 };
 
 /** Storage shared by the electrical kernel and its standalone numerical adapter. */
@@ -58,7 +73,9 @@ struct MotorOutput {
 #endif
     MotorPLL pll;
     HallMonitor hall{};
+#if LIBECU_ENABLE_OPEN_LOOP
     MotorField field{};
+#endif
 
     explicit MotorOutput(float max_steps_s = 0, bool inverse = false) noexcept : pll(max_steps_s, inverse) {}
 
@@ -81,7 +98,7 @@ struct MotorIo {
 
     ActiveNumericProfile::Duty reportedDuty() const noexcept {
         if (in.drive_mode == DriveMode::NEUTRAL || !in.is_running) return {};
-        if (in.algorithm != DriveAlgorithm::FOC) return out.electrical.duty_cycle;
+        if (!in.usesFoc()) return out.electrical.duty_cycle;
 #if LIBECU_FOC_DUTY_TELEMETRY
         return in.foc_modulation;
 #else

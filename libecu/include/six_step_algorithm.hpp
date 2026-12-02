@@ -23,6 +23,7 @@
 #include "motor_samples.hpp"
 #include "motor_io.hpp"
 
+#if LIBECU_ENABLE_SIX_STEP
 namespace libecu {
 
 /**
@@ -159,5 +160,6 @@ private:
 };
 
 } // namespace libecu
+#endif
 
 #endif // LIBECU_SIX_STEP_ALGORITHM_HPP

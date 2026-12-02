@@ -26,15 +26,20 @@ LIBECU_SLOW_PATH BldcController::BldcController(
     , hall_interface_(hall_interface)
     , adc_interface_(adc_interface)
     , io_(params.max_speed_rps * params.num_poles * BLDC_NUM_PHASES, params.useInverseCommTable)
+#if LIBECU_ENABLE_SIX_STEP
     , six_step_(pwm_interface)
+#endif
     , foc_(pwm_interface)
     , params_(params)
 {
-    io_.in.algorithm = params.algorithm == DriveAlgorithm::FOC ? DriveAlgorithm::FOC : DriveAlgorithm::SIX_STEP;
+    io_.in.algorithm = !LIBECU_ENABLE_SIX_STEP || params.algorithm == DriveAlgorithm::FOC
+        ? DriveAlgorithm::FOC : DriveAlgorithm::SIX_STEP;
 
     // Speed PI integration and the 100 Hz ramp/measurement have separate clocks.
     params_.speed_pi.min_output = params_.min_current;
     params_.speed_pi.max_output = params_.max_current;
+    pi_speed_controller_.setParameters(params_.speed_pi);
+#if LIBECU_ENABLE_SIX_STEP
     // Output limits come from the caller. With a feed-forward attached the PI
     // has to be able to trim *downwards*, so min_output must be allowed to go
     // negative; fall back to [0,1] when the caller left them unset.
@@ -42,8 +47,6 @@ LIBECU_SLOW_PATH BldcController::BldcController(
         params_.pi_current_regulator.min_output = 0.0f;
         params_.pi_current_regulator.max_output = 1.0f;
     }
-
-    pi_speed_controller_.setParameters(params_.speed_pi);
 
     // Hand each algorithm its own configuration. Both are configured whether
     // or not they are selected, so switching with AT+ALGO never lands on an
@@ -53,6 +56,7 @@ LIBECU_SLOW_PATH BldcController::BldcController(
     six_step_params.blanking_cycles = params_.current_blanking_cycles;
     six_step_.setParams(six_step_params);
     six_step_.setCurrentPi(params_.pi_current_regulator);
+#endif
 
     // MotorControlParams is a plain struct the caller fills field by field, so
     // a field added later can easily arrive uninitialised from an older call
@@ -76,7 +80,7 @@ LIBECU_SLOW_PATH BldcController::BldcController(
     Profile::PllSpeed max_electrical_speed{};
     Speed acceleration{};
     parameters_valid_ =
-        params.num_poles > 0 &&
+        params.num_poles > 0 && !(params.num_poles & 1) &&
         tryNumber(params.max_speed_rps * params.num_poles * BLDC_NUM_PHASES, max_electrical_speed) &&
         tryNumber(params_.max_duty_cycle, limits_.max_duty) &&
         tryNumber(params_.max_current, limits_.max_current) &&
@@ -88,22 +92,30 @@ LIBECU_SLOW_PATH BldcController::BldcController(
         tryNumber(params_.measured_speed_lpf_alpha, limits_.speed_alpha) &&
         tryNumber(params_.measured_current_lpf_alpha, limits_.current_alpha) &&
         tryNumber(params_.acceleration_rate, acceleration) &&
+#if LIBECU_ENABLE_OPEN_LOOP
         MotorField::prepareSpeed(limits_.max_speed, params_.num_poles, io_.in.field_rate) &&
+#else
+        limits_.max_speed >= Speed{} &&
+#endif
         foc_.setParams(foc_params) &&
         foc_.setCurrentPiGains(params_.foc_current_regulator.kp, params_.foc_current_regulator.ki);
     acceleration_step_ = divideByInteger<Accumulator>(acceleration, ActiveTiming::SPEED_HZ);
     acceleration_enabled_ = acceleration > Speed{};
+#if LIBECU_ENABLE_OPEN_LOOP
     io_.in.field_rate = {};
+#endif
 
     io_.out.pll.setUsePLL(true);
 }
 
+#if LIBECU_ENABLE_SIX_STEP
 MotorAlgorithm& BldcController::algorithm() noexcept
 {
     return (io_.in.algorithm == DriveAlgorithm::FOC)
          ? static_cast<MotorAlgorithm&>(foc_)
          : static_cast<MotorAlgorithm&>(six_step_);
 }
+#endif
 
 LIBECU_SLOW_PATH bool BldcController::initialize() noexcept
 {
@@ -119,12 +131,14 @@ LIBECU_SLOW_PATH bool BldcController::initialize() noexcept
 #else
     pwm_interface_.setNeutral();
 #endif
-    if (!parameters_valid_ || !pi_speed_controller_.isConfigured() || !six_step_.isCurrentPiConfigured())
-        return false;
+    if (!parameters_valid_ || !pi_speed_controller_.isConfigured()) return false;
+#if LIBECU_ENABLE_SIX_STEP
+    if (!six_step_.isCurrentPiConfigured()) return false;
+    six_step_.reset();
+#endif
 
     // Reset PI controller
     pi_speed_controller_.reset();
-    six_step_.reset();
     foc_.reset();
 
     return true;
@@ -217,7 +231,7 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
 #if LIBECU_FOC_DUTY_TELEMETRY
     struct {
         Profile::Voltage v_d, v_q, bus_voltage;
-        DriveAlgorithm algorithm;
+        bool foc;
     } modulation_snapshot;
 #endif
     {
@@ -227,16 +241,16 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
         velocity_sample_reverse_ = reverse;
 #if LIBECU_FOC_DUTY_TELEMETRY
         const auto& e = io_.out.electrical;
-        modulation_snapshot = {e.v_d, e.v_q, e.bus_voltage, io_.in.algorithm};
+        modulation_snapshot = {e.v_d, e.v_q, e.bus_voltage, io_.in.usesFoc()};
 #endif
     }
 
 #if LIBECU_FOC_DUTY_TELEMETRY
-    if (modulation_snapshot.algorithm == DriveAlgorithm::FOC) {
+    if (modulation_snapshot.foc) {
         const Duty modulation = FocAlgorithm::Core::modulationMagnitude(
             modulation_snapshot.v_d, modulation_snapshot.v_q, modulation_snapshot.bus_voltage);
         CriticalSection cs;
-        if (io_.in.algorithm == DriveAlgorithm::FOC)
+        if (io_.in.usesFoc())
             io_.in.foc_modulation = io_.in.drive_mode == DriveMode::NEUTRAL ? Duty{} : modulation;
     }
 #endif
@@ -407,7 +421,9 @@ void BldcController::brakeToZeroSpeed() noexcept {
     velocity_ramp_needs_seed_ = false;
     limited_target_speed_ = Accumulator{};
     filtered_target_speed_ = io_.in.target_speed_rps = Speed{};
+#if LIBECU_ENABLE_OPEN_LOOP
     io_.in.field_rate = {};
+#endif
     io_.in.target_current = {};
     pi_speed_controller_.reset();
 }
@@ -415,11 +431,13 @@ void BldcController::brakeToZeroSpeed() noexcept {
 LIBECU_SLOW_PATH
 bool BldcController::prepareNativeTargetSpeed(Speed target, PreparedTargetSpeed& prepared) const noexcept {
     prepared = PreparedTargetSpeed{};
-    if (target < Speed{}) return false;
+    if (!(target >= Speed{})) return false;
     // Clamp to maximum speed
     const Speed limited = std::min(target, limits_.max_speed);
-    if (!OpenLoopPhase<Profile, ActiveTiming::CURRENT_HZ>::prepareSpeed(limited, params_.num_poles, prepared.rate_))
+#if LIBECU_ENABLE_OPEN_LOOP
+    if (!MotorField::prepareSpeed(limited, params_.num_poles, prepared.rate_))
         return false;
+#endif
     prepared.limited_speed_ = limited;
     prepared.owner_ = this;
     return true;
@@ -433,7 +451,9 @@ bool BldcController::commitNativeTargetSpeed(const PreparedTargetSpeed& prepared
 bool BldcController::commitNativeTargetSpeed(const PreparedTargetSpeed& prepared,
                                             const CriticalSection&) noexcept {
     if (prepared.owner_ != this || io_.in.drive_mode == DriveMode::NEUTRAL) return false;
+#if LIBECU_ENABLE_OPEN_LOOP
     io_.in.field_rate = prepared.rate_;
+#endif
     // Positive commands go through the next slow ramp sample. On release, don't keep integrating
     // the old positive request before that sample; an identical lease refresh does nothing.
     if (prepared.limited_speed_ == Speed{} && io_.in.target_speed_rps != Speed{}) speed_pi_ready_ = false;
@@ -457,14 +477,17 @@ void BldcController::setCurrent(float current_a) noexcept
 #endif
 }
 
-void BldcController::setControlMode(ControlMode mode) noexcept
+bool BldcController::setControlMode(ControlMode mode) noexcept
 {
+    if (mode != ControlMode::CLOSED_LOOP_VELOCITY && mode != ControlMode::CLOSED_LOOP_TORQUE &&
+        !(LIBECU_ENABLE_OPEN_LOOP && mode == ControlMode::OPEN_LOOP)) return false;
     CriticalSection cs;
     if (io_.in.control_mode != mode) {
         invalidateCurrentMonitor();
         speed_pi_ready_ = false;
-        const bool from_open_loop = io_.in.control_mode == ControlMode::OPEN_LOOP;
+        [[maybe_unused]] const bool from_open_loop = io_.in.openLoop();
         io_.in.control_mode = mode;
+#if LIBECU_ENABLE_OPEN_LOOP
         if (from_open_loop) {
             // Hall tracking continues during open loop. Refresh a stationary
             // sensor without discarding a valid estimate of a moving rotor.
@@ -473,6 +496,7 @@ void BldcController::setControlMode(ControlMode mode) noexcept
         } else if (mode == ControlMode::OPEN_LOOP) {
             io_.out.field.seed(io_.out.pll.angle_steps);
         }
+#endif
 
         // Reset PI when switching to velocity control
         if (mode == ControlMode::CLOSED_LOOP_VELOCITY) {
@@ -481,13 +505,16 @@ void BldcController::setControlMode(ControlMode mode) noexcept
             io_.in.target_current = {};
         }
     }
+    return true;
 }
 
-void BldcController::setAlgorithm(DriveAlgorithm new_algorithm) noexcept
+bool BldcController::setAlgorithm(DriveAlgorithm new_algorithm) noexcept
 {
+#if LIBECU_ENABLE_SIX_STEP
+    if (new_algorithm != DriveAlgorithm::FOC && new_algorithm != DriveAlgorithm::SIX_STEP) return false;
     CriticalSection cs;
     if (io_.in.algorithm == new_algorithm) {
-        return;
+        return true;
     }
     invalidateCurrentMonitor();
     speed_pi_ready_ = false;
@@ -507,6 +534,10 @@ void BldcController::setAlgorithm(DriveAlgorithm new_algorithm) noexcept
     // The speed loop's anti-windup input came from the old inner loop.
     io_.out.electrical.current_pi_saturation = 0;
     pi_speed_controller_.reset();
+    return true;
+#else
+    return new_algorithm == DriveAlgorithm::FOC;
+#endif
 }
 
 DriveAlgorithm BldcController::getAlgorithm() const noexcept
@@ -564,7 +595,9 @@ float BldcController::getFocAngleOffsetDeg() const noexcept
 void BldcController::clearParkedCommands() noexcept {
     speed_pi_ready_ = false;
     io_.in.target_speed_rps = Speed{};
+#if LIBECU_ENABLE_OPEN_LOOP
     io_.in.field_rate = {}; // Zero DDS increment/rate, retaining the running phase.
+#endif
     io_.in.target_current = Current{};
     pi_speed_controller_.reset();
     algorithm().reset();
@@ -585,6 +618,7 @@ void BldcController::clearParkedCommands() noexcept {
 
 LIBECU_HOT_LOOP void BldcController::setDriveMode(DriveMode mode) noexcept
 {
+    if (mode > DriveMode::NEUTRAL) return;
     CriticalSection cs;
     invalidateCurrentMonitor(); // Even re-entering the same active algorithm restarts feedback.
     const bool was_neutral = io_.in.drive_mode == DriveMode::NEUTRAL;
@@ -604,8 +638,10 @@ LIBECU_HOT_LOOP void BldcController::setDriveMode(DriveMode mode) noexcept
     } else {
         if (was_neutral) {
             synchronizeHallPosition();
+#if LIBECU_ENABLE_OPEN_LOOP
             if (io_.in.control_mode == ControlMode::OPEN_LOOP)
                 io_.out.field.seed(io_.out.pll.angle_steps);
+#endif
         }
         pwm_interface_.enable(true);
         // Must follow enable(): the PWM driver ignores channel-state writes
@@ -697,6 +733,7 @@ LIBECU_SLOW_PATH bool BldcController::setSpeedPi(float kp, float ki) noexcept
 
 bool BldcController::setCurrentPi(float kp, float ki) noexcept
 {
+#if LIBECU_ENABLE_SIX_STEP
     using Pi = SixStepAlgorithm::CurrentPi;
     if (six_step_.isCurrentPiConfigured()) {
         Pi::Gains gains;
@@ -721,6 +758,11 @@ bool BldcController::setCurrentPi(float kp, float ki) noexcept
     params_.pi_current_regulator.kp = kp;
     params_.pi_current_regulator.ki = ki;
     return true;
+#else
+    (void)kp;
+    (void)ki;
+    return false;
+#endif
 }
 
 HallMonitor::Info BldcController::getHallInfo() const noexcept {
@@ -798,10 +840,14 @@ void BldcController::getSpeedPiGains(float& kp, float& ki) const noexcept {
 }
 
 void BldcController::getCurrentPiGains(float& kp, float& ki) const noexcept {
+#if LIBECU_ENABLE_SIX_STEP
     CriticalSection cs;
     const PiParameters& p = six_step_.getCurrentPi();
     kp = p.kp;
     ki = p.ki;
+#else
+    kp = ki = 0.0f;
+#endif
 }
 
 void BldcController::getPllBaseGains(float& kp, float& ki) const noexcept {
@@ -828,7 +874,9 @@ void BldcController::start() noexcept
     io_.in.is_running = true;
     velocity_ramp_needs_seed_ = true;
     synchronizeHallPosition(true);
+#if LIBECU_ENABLE_OPEN_LOOP
     io_.out.field.seed(io_.out.pll.angle_steps);
+#endif
 
     // The inverter follows the *drive mode*, not the run flag.
     //
@@ -881,7 +929,7 @@ MeasuredDqMonitor::Path MeasuredDqMonitor::path(const BldcController& motor, Pat
         return hardware == Path::GatesOff ? Path::GatesOff : Path::Unavailable;
     if (hardware != Path::Measuring || !motor.io().in.is_running) return Path::Unavailable;
 #if !LIBECU_OBSERVE_SIX_STEP_DQ
-    if (motor.io().in.algorithm != DriveAlgorithm::FOC) return Path::Unavailable;
+    if (!motor.io().in.usesFoc()) return Path::Unavailable;
 #endif
     return Path::Measuring;
 }
@@ -1042,16 +1090,21 @@ LIBECU_DEADLINE_CODE("track_rotor") LIBECU_HOT_LOOP
 void BldcController::trackRotor(uint8_t position) noexcept {
     const auto& in = io_.in;
     auto& out = io_.out;
-    const bool open = in.control_mode == ControlMode::OPEN_LOOP;
+    const bool open = in.openLoop();
     observeHall(!open && in.drive_mode != DriveMode::NEUTRAL && in.is_running, position);
     recordLoopStage(LoopStage::Hall);
     out.pll.updateTick();
-    if (open) {
-        if (in.is_running) out.field.advance(in.drive_mode, in.field_rate);
-        out.electrical.target_position = out.field.step(in.drive_mode, params_.useInverseCommTable);
-    } else {
-        out.electrical.target_position = out.pll.getNextHall(in.drive_mode);
-    }
+#if LIBECU_ENABLE_OPEN_LOOP
+    if (open && in.is_running) out.field.advance(in.drive_mode, in.field_rate);
+#endif
+#if LIBECU_ENABLE_SIX_STEP
+#if LIBECU_ENABLE_OPEN_LOOP
+    out.electrical.target_position = open ? out.field.step(in.drive_mode, params_.useInverseCommTable)
+                                          : out.pll.getNextHall(in.drive_mode);
+#else
+    out.electrical.target_position = out.pll.getNextHall(in.drive_mode);
+#endif
+#endif
     recordLoopStage(LoopStage::Pll);
 }
 

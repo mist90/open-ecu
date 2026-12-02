@@ -14,6 +14,10 @@ persist between calls.
 
 Setters validate and convert commands before publishing related values in
 one short critical section. Mode transitions may also seed or reset state.
+`setControlMode()` and `setAlgorithm()` return `false` for an unknown or
+compiled-out selection and leave the PWM and regulator state intact.
+`in.field_rate` and `out.field` exist only when open loop is enabled
+(see the [port configuration](PORTING_GUIDE.md#1-port-boundary)).
 On STM32, the speed PI runs at 1 kHz by default; filtered mechanical feedback,
 temperature, the setpoint ramp, scheduled gains and the rolling integral limit update at 100 Hz.
 

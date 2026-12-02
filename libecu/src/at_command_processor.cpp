@@ -362,11 +362,10 @@ void AtCommandProcessor::processCommand() noexcept {
             sendIntResponse("MODE", static_cast<int>(readInput<&MotorInput::control_mode>(*controller_)));
         } else {
             int val = parseIntParam(valuePtr);
-            if (val < 0 || val > 2) {
+            if (val < 0 || val > 2 || !controller_->setControlMode(static_cast<ControlMode>(val))) {
                 sendError();
                 return;
             }
-            controller_->setControlMode(static_cast<ControlMode>(val));
             sendOk();
         }
         break;
@@ -377,11 +376,10 @@ void AtCommandProcessor::processCommand() noexcept {
             sendIntResponse("ALGO", static_cast<int>(controller_->getAlgorithm()));
         } else {
             int val = parseIntParam(valuePtr);
-            if (val < 0 || val > 1) {
+            if (val < 0 || val > 1 || !controller_->setAlgorithm(static_cast<DriveAlgorithm>(val))) {
                 sendError();
                 return;
             }
-            controller_->setAlgorithm(static_cast<DriveAlgorithm>(val));
             sendOk();
         }
         break;
@@ -457,6 +455,7 @@ void AtCommandProcessor::processCommand() noexcept {
     }
 
     case CommandId::Cpid: {
+#if LIBECU_ENABLE_SIX_STEP
         if (query) {
             float kp, ki;
             controller_->getCurrentPiGains(kp, ki);
@@ -470,6 +469,9 @@ void AtCommandProcessor::processCommand() noexcept {
             if (!controller_->setCurrentPi(kp, ki)) { sendError(); return; }
             sendOk();
         }
+#else
+        sendError();
+#endif
         break;
     }
 

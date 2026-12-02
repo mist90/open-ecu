@@ -22,29 +22,39 @@ LIBECU_HOT_LOOP bool BldcController::pwmInterruptHandler(Adc& adc, Pwm& pwm, uin
     adc.readNativeCurrents(e.i_u, e.i_v, e.i_w);
     e.bus_voltage = adc.readNativeBusVoltage();
     recordLoopStage(LoopStage::Currents);
-    const bool open = in.control_mode == ControlMode::OPEN_LOOP;
+    const bool open = in.openLoop();
     if ((!open && out.hall.isFaulted() && in.drive_mode != DriveMode::NEUTRAL) ||
         e.bus_voltage > limits_.max_voltage) {
         parkFromCarrier();
     }
     recordLoopStage(LoopStage::Dispatch);
     if (pwm_cancelled_) return false;
+#if LIBECU_ENABLE_OPEN_LOOP
     const auto angle = open ? out.field.angle() : out.pll.angle_steps;
+#else
+    const auto angle = out.pll.angle_steps;
+#endif
     if (in.drive_mode == DriveMode::NEUTRAL) {
         e.duty_u = e.duty_v = e.duty_w = e.duty_cycle = Duty{};
         e.measured_current = e.i_d = e.i_q = Current{};
         e.v_d = e.v_q = Voltage{};
         e.current_pi_saturation = 0;
         e.angle_e_rad = multiplyTo<Profile::Angle>(angle, FocAlgorithm::Core::RAD_PER_STEP);
-    } else if (in.algorithm == DriveAlgorithm::FOC) {
+    } else if (in.usesFoc()) {
+#if LIBECU_ENABLE_OPEN_LOOP
         const auto speed = !open ? out.pll.speed_steps_s :
                            in.is_running ? in.field_rate.signedSpeed(in.drive_mode) : Profile::PllSpeed{};
+#else
+        const auto speed = out.pll.speed_steps_s;
+#endif
         foc_.updateCarrier(in, e, angle, speed, pwm);
+#if LIBECU_ENABLE_SIX_STEP
     } else {
         six_step_.updateCarrier(in, e, angle);
 #if LIBECU_OBSERVE_SIX_STEP_DQ
         // Diagnostics can select six-step. The board guard still needs a live filtered vector.
         foc_.observePhaseCurrents(e);
+#endif
 #endif
     }
     recordLoopStage(LoopStage::Algorithm);

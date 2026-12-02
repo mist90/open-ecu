@@ -41,7 +41,7 @@ constexpr float THROTTLE_DEADBAND = 0.01f;
  */
 libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) noexcept
 {
-    libecu::MotorControlParams motor_params;
+    libecu::MotorControlParams motor_params{};
     motor_params.num_poles = BLDC_NUM_POLES;
     motor_params.max_duty_cycle = board_info.max_duty_cycle;
     motor_params.max_current = std::min(board_info.max_drive_current_a, BLDC_MAX_CURRENT);
@@ -66,6 +66,7 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     motor_params.speed_pi.integral_min = -4.0f;
     motor_params.speed_pi.kb = 2.0f;
 
+#if LIBECU_ENABLE_SIX_STEP
     // Current-loop PI from the electrical model: kp = 2*L*w_c/Vbus,
     // ki = 2*R*w_c/Vbus, which places the PI zero on the plant pole (Ti = L/R)
     // and puts the crossover at BLDC_ILOOP_BW_HZ. The motor configuration can
@@ -90,10 +91,11 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     motor_params.pi_current_regulator.integral_max = 1.0f;
     motor_params.pi_current_regulator.integral_min = 0.0f;
     motor_params.pi_current_regulator.kb = 5.0f;
+#endif
     motor_params.useInverseCommTable = BLDC_INVERTION;
 
     // ---- FOC ---------------------------------------------------------------
-    motor_params.algorithm = BLDC_START_WITH_FOC
+    motor_params.algorithm = !LIBECU_ENABLE_SIX_STEP || BLDC_START_WITH_FOC
                            ? libecu::DriveAlgorithm::FOC : libecu::DriveAlgorithm::SIX_STEP;
 
     motor_params.foc.max_modulation = board_info.max_modulation;

@@ -78,6 +78,9 @@ for suite in test_*; do
             test_hall_handoff) profiles float fixed numeric-fixed ;;
             test_control)
                 profiles float fixed numeric-fixed scooter-fixed
+                run 'six-step disabled' bash ./run.sh float no-six-step
+                run 'open loop disabled' bash ./run.sh numeric-fixed no-open-loop
+                run 'closed-loop FOC only' bash ./run.sh scooter-fixed closed-foc
                 run '100 Hz, 256 OSC samples, duty telemetry off' env SPEED_PI_HZ=100 \
                     LIBECU_OSC_BUFFER_SIZE=256 LIBECU_FOC_DUTY_TELEMETRY=0 bash ./run.sh numeric-fixed
                 ;;

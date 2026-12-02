@@ -5,6 +5,7 @@
 
 #include "../include/six_step_algorithm.hpp"
 
+#if LIBECU_ENABLE_SIX_STEP
 namespace libecu {
 
 // Six-step commutation table. Row k energises one phase high and one low; the
@@ -175,3 +176,4 @@ PwmState SixStepAlgorithm::getPhaseState(PwmChannel channel) const noexcept
 }
 
 } // namespace libecu
+#endif

@@ -33,6 +33,18 @@ extern "C" void enable_interrupts() {
 }
 
 using namespace libecu;
+static constexpr DriveAlgorithm algorithms[] = {
+    DriveAlgorithm::FOC,
+#if LIBECU_ENABLE_SIX_STEP
+    DriveAlgorithm::SIX_STEP,
+#endif
+};
+static constexpr ControlMode electrical_test_modes[] = {
+    ControlMode::CLOSED_LOOP_TORQUE,
+#if LIBECU_ENABLE_OPEN_LOOP
+    ControlMode::OPEN_LOOP,
+#endif
+};
 static int checks = 0;
 static int failures = 0;
 static void check(bool condition, const char* message) {
@@ -503,7 +515,13 @@ static void testCommands() {
     Hall hall;
     BldcController controller(pwm, hall, makeParams());
     Console console(controller);
-    for (const char* prefix : {"SPID", "CPID", "FPID", "PLLID"}) {
+    const char* const gain_commands[] = {
+        "SPID", "FPID", "PLLID",
+#if LIBECU_ENABLE_SIX_STEP
+        "CPID",
+#endif
+    };
+    for (const char* prefix : gain_commands) {
         char text[64];
         std::snprintf(text, sizeof(text), "AT+%s=0.25,2.5", prefix);
         check(console.command(text) == "OK\r\n", "PI setter accepts two finite coefficients");
@@ -545,6 +563,53 @@ static void testCommands() {
     BldcController invalid_foc(pwm, hall, bad);
     check(!invalid_foc.initialize(), "unrepresentable FOC boot configuration prevents initialization");
 #endif
+}
+
+static void testDriveProfile() {
+    Pwm pwm, twin_pwm;
+    Hall hall;
+    BldcController drive(pwm, hall, makeParams()), twin(twin_pwm, hall, makeParams());
+    for (auto* motor : {&drive, &twin}) {
+        check(motor->initialize(), "controller initializes with the compiled algorithms");
+        motor->start();
+        motor->setDriveMode(DriveMode::FORWARD);
+        motor->setTargetSpeed(2);
+        serviceInterval(*motor);
+    }
+    Console console(drive);
+    const auto selected = LIBECU_ENABLE_SIX_STEP ? DriveAlgorithm::SIX_STEP : DriveAlgorithm::FOC;
+    const auto held = drive.io().in.target_current;
+    const auto writes = pwm.calls;
+    check(drive.getAlgorithm() == selected, "unavailable startup algorithm falls back to FOC");
+    check(!drive.setControlMode(static_cast<ControlMode>(255)) && !drive.setAlgorithm(static_cast<DriveAlgorithm>(255)),
+          "unknown control modes and electrical algorithms are rejected");
+    drive.setDriveMode(static_cast<DriveMode>(3));
+    check(drive.getDriveMode() == DriveMode::FORWARD && console.command("AT+DMODE=3") == "ERROR\r\n",
+          "only the three supported drive directions are accepted");
+    if (!LIBECU_ENABLE_OPEN_LOOP)
+        check(!drive.setControlMode(ControlMode::OPEN_LOOP) && console.command("AT+MODE=0") == "ERROR\r\n",
+              "disabled open loop is rejected by both the controller and AT");
+    if (!LIBECU_ENABLE_SIX_STEP) {
+        check(!drive.setAlgorithm(DriveAlgorithm::SIX_STEP) && console.command("AT+ALGO=0") == "ERROR\r\n",
+              "disabled six-step is rejected by both the controller and AT");
+        check(!drive.setCurrentPi(1, 2) && console.command("AT+CPID=1,2") == "ERROR\r\n" &&
+              console.command("AT+CPID?") == "ERROR\r\n", "a missing six-step regulator cannot be retuned or queried");
+    }
+    check(pwm.calls == writes && pwm.enabled && drive.io().in.target_current == held &&
+          drive.io().in.control_mode == ControlMode::CLOSED_LOOP_VELOCITY && drive.getAlgorithm() == selected,
+          "rejection preserves the bridge, mode and current");
+    serviceInterval(drive);
+    serviceInterval(twin);
+    check(drive.io().in.target_current == twin.io().in.target_current && drive.io().in.target_current > held,
+          "rejected requests do not reset the running PI");
+    check(console.command("AT+ALGO=1") == "OK\r\n" && console.command("AT+MODE=2") == "OK\r\n",
+          "FOC torque mode remains available in every profile");
+    if (LIBECU_ENABLE_SIX_STEP)
+        check(console.command("AT+ALGO=0") == "OK\r\n" && drive.getAlgorithm() == DriveAlgorithm::SIX_STEP,
+              "compiled six-step can be selected independently of the field generator");
+    if (LIBECU_ENABLE_OPEN_LOOP)
+        check(console.command("AT+MODE=0") == "OK\r\n" && drive.io().in.openLoop(),
+              "compiled open loop can be selected independently of six-step");
 }
 
 static void testFragmentedCommands() {
@@ -717,7 +782,7 @@ static void testInvalidHallRetry() {
 }
 
 static void testCapturedCurrentFrames() {
-    for (auto algorithm : {DriveAlgorithm::SIX_STEP, DriveAlgorithm::FOC}) {
+    for (auto algorithm : algorithms) {
         Pwm raw_pwm, captured_pwm;
         Hall raw_hall, captured_hall;
         Adc raw;
@@ -771,8 +836,8 @@ static void testCapturedCurrentFrames() {
 // A standalone PLL is the oracle for ownership: one update per qualified ADC tick,
 // no updates from Hall EXTI, command publication, or the slow loop.
 static void testCurrentTick() {
-    for (auto algorithm : {DriveAlgorithm::FOC, DriveAlgorithm::SIX_STEP}) {
-        for (auto mode : {ControlMode::OPEN_LOOP, ControlMode::CLOSED_LOOP_TORQUE}) {
+    for (auto algorithm : algorithms) {
+        for (auto mode : electrical_test_modes) {
             Pwm pwm;
             Hall hall;
             CapturedAdc adc;
@@ -915,8 +980,9 @@ static void testNativePath() {
     controller.pwmInterruptHandler();
     controller.pwmInterruptHandler();
     check(pwm.native_writes == initial_writes + 2, "both PWM samples use the native interface");
-    check(std::abs(numberCast<float>(controller.io().out.electrical.measured_current) - 0.1007326f) < 0.0001f,
-          "integer ADC sum reaches six-step current telemetry with the right physical scale");
+    if (LIBECU_ENABLE_SIX_STEP)
+        check(std::abs(numberCast<float>(controller.io().out.electrical.measured_current) - 0.1007326f) < 0.0001f,
+              "integer ADC sum reaches six-step current telemetry with the right physical scale");
     controller.setAlgorithm(DriveAlgorithm::FOC);
     controller.pwmInterruptHandler();
     const auto& fast = controller.io().out.electrical;
@@ -952,10 +1018,15 @@ static void testNativePath() {
     sample.out.electrical.i_q = number_v<P::Current, 1, 8>;
     sample.out.electrical.angle_e_rad = -number_v<P::Angle, 1570796326795LL, 1000000000000LL>;
     sample.out.electrical.duty_cycle = number_v<P::Duty, 95, 100>;
+#if LIBECU_FOC_DUTY_TELEMETRY
+    sample.in.foc_modulation = number_v<P::Duty, 95, 100>;
+#endif
+    constexpr unsigned osc_duty = LIBECU_ENABLE_SIX_STEP || LIBECU_FOC_DUTY_TELEMETRY ? 95 : 0;
     sample.out.measured_position = 4;
     console.startOscilloscope();
     for (unsigned i = 0; i < Console::OSC_BUFFER_SIZE; ++i) console.captureCurrentSample(sample);
-    check(console.drainOsc().find("+OSC:0,-32768,32767,95,4,-125,125,270\r\n") == 0,
+    const std::string first_sample = "+OSC:0,-32768,32767," + std::to_string(osc_duty) + ",4,-125,125,270\r\n";
+    check(console.drainOsc().find(first_sample) == 0,
           "native OSC preserves signs, saturates milliamps and wraps negative angles");
 #ifdef ECU_FIXED_NUMERIC
     console.startOscilloscope();
@@ -970,8 +1041,8 @@ static void testNativePath() {
         if (wrapped < 0) wrapped += period.raw();
         const uint32_t turn = (uint64_t(wrapped) << 16) / uint32_t(period.raw());
         char line[96];
-        std::snprintf(line, sizeof(line), "+OSC:%u,-32768,32767,95,4,-125,125,%u\r\n",
-                      i, turn * 360u / 65536u);
+        std::snprintf(line, sizeof(line), "+OSC:%u,-32768,32767,%u,4,-125,125,%u\r\n",
+                      i, osc_duty, turn * 360u / 65536u);
         expected += line;
     }
     expected += "+OSC:\r\n";
@@ -1328,9 +1399,11 @@ static void testControllerReconstruction() {
     controller.start();
     controller.setDriveMode(DriveMode::FORWARD);
     unsigned reads = adc.reads(), writes = pwm.calls;
-    check(!controller.setCurrentReconstructedPhase(0) && controller.currentReconstructedPhase() == -1,
-          "board reconstruction setter rejects six-step");
-    check(adc.reads() == reads && pwm.calls == writes, "rejected reconstruction makes no hardware calls");
+    if (LIBECU_ENABLE_SIX_STEP) {
+        check(!controller.setCurrentReconstructedPhase(0) && controller.currentReconstructedPhase() == -1,
+              "board reconstruction setter rejects six-step");
+        check(adc.reads() == reads && pwm.calls == writes, "rejected reconstruction makes no hardware calls");
+    }
     controller.setAlgorithm(DriveAlgorithm::FOC);
     controller.setControlMode(ControlMode::CLOSED_LOOP_TORQUE);
     controller.setCurrent(4);
@@ -1367,10 +1440,15 @@ static void testControllerReconstruction() {
           "controller reinitialization accepts valid configuration");
     check(controller.currentReconstructedPhase() == 0, "reinitialization clears queued reconstruction");
     check(controller.setCurrentReconstructedPhase(2), "queue choice before algorithm handover");
-    controller.setAlgorithm(DriveAlgorithm::SIX_STEP);
-    check(!controller.setCurrentReconstructedPhase(1), "inactive FOC cannot accept a board reconstruction choice");
-    controller.setAlgorithm(DriveAlgorithm::FOC);
-    check(controller.currentReconstructedPhase() == 0, "algorithm handover cannot restore a stale FOC choice");
+    if (LIBECU_ENABLE_SIX_STEP) {
+        controller.setAlgorithm(DriveAlgorithm::SIX_STEP);
+        check(!controller.setCurrentReconstructedPhase(1), "inactive FOC cannot accept a board reconstruction choice");
+        controller.setAlgorithm(DriveAlgorithm::FOC);
+        check(controller.currentReconstructedPhase() == 0, "algorithm handover cannot restore a stale FOC choice");
+    } else {
+        check(!controller.setAlgorithm(DriveAlgorithm::SIX_STEP) && controller.currentReconstructedPhase() == 2,
+              "rejected algorithm handover leaves the qualified ADC pair intact");
+    }
 
     FocAlgorithm standalone(pwm);
     check(standalone.setNextReconstructedPhase(2) && standalone.setParams(standalone.getParams()),
@@ -1419,6 +1497,7 @@ int main() {
     for (bool filtered : {false, true}) testVelocityStandstillRelease(filtered);
     for (int direction : {1, -1}) testVelocityBrakingRelease(direction);
     testCommands();
+    testDriveProfile();
     testFragmentedCommands();
     testAtLifecycle();
     testHallDuration();
@@ -1431,7 +1510,7 @@ int main() {
     testFrozenRotorClock();
     testParkedPwmTracking(1, DriveAlgorithm::FOC);
     testParkedPwmTracking(-1, DriveAlgorithm::FOC);
-    testParkedPwmTracking(1, DriveAlgorithm::SIX_STEP);
+    if (LIBECU_ENABLE_SIX_STEP) testParkedPwmTracking(1, DriveAlgorithm::SIX_STEP);
     testOneFrameReconstruction();
     testControllerReconstruction();
     std::printf("Control integration: %d checks, %d failures\n", checks, failures);

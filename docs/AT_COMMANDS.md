@@ -279,6 +279,8 @@ Set or read the mechanical control mode.
 | 1 | VELOCITY | The speed PI compares `SPD` with measured rotor speed and supplies the current demand. |
 | 2 | TORQUE | `CUR` sets current directly; the field follows rotor feedback. |
 
+`AT+MODE=0` returns `ERROR` if the build omits open loop.
+
 **Examples:**
 
 ```
@@ -306,6 +308,11 @@ the host does not set them.
 |-------|-----------|-------------|
 | 0 | SIX_STEP | The current PI (`AT+CPID`) uses the active DOWN-phase shunt and sets duty for the commutated phases. |
 | 1 | FOC | The d/q current PIs (`AT+FPID`) convert the errors in `Id` and `Iq` to voltage requests for space-vector PWM. |
+
+If the build omits six-step, `AT+ALGO?` reports `1`. `AT+ALGO=0` and
+both reads and writes of `AT+CPID` return `ERROR` without changing the drive.
+Both STM32 ports enable six-step and open loop by default; the
+[port configuration](PORTING_GUIDE.md#1-port-boundary) describes the two switches.
 
 > **Switch at standstill or in NEUTRAL.** Changing algorithm is a step change
 > in the applied voltage — the outgoing algorithm's integrators are cleared and

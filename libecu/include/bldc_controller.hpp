@@ -14,13 +14,15 @@
 #include "hall_interface.hpp"
 #include "adc_interface.hpp"
 #include "motor_algorithm.hpp"
-#include "six_step_algorithm.hpp"
 #include "foc_algorithm.hpp"
 #include "pi_float_interface.hpp"
 #include "ecu_config.hpp"
 #include "motor_config.hpp"
 #include "motor_pll.hpp"
 #include "motor_io.hpp"
+#if LIBECU_ENABLE_SIX_STEP
+#include "six_step_algorithm.hpp"
+#endif
 #include "current_loop_tuning.hpp"
 #include "hall_monitor.hpp"
 #include "hall_period_speed.hpp"
@@ -144,7 +146,9 @@ public:
         friend class BldcController;
         const BldcController* owner_ = nullptr;
         Speed limited_speed_{};
+#if LIBECU_ENABLE_OPEN_LOOP
         MotorField::PreparedRate rate_{};
+#endif
     };
 
     /**
@@ -200,7 +204,7 @@ public:
      * cached across gain/mode changes. Preparation neither enables nor changes the drive.
      * @param speed_rps Native mechanical RPS
      * @param prepared Controller-bound output; invalidated on failure
-     * @return true if the demand has a representable DDS rate
+     * @return true for a valid demand (including a representable DDS rate when open loop is enabled)
      */
     bool prepareNativeTargetSpeed(Speed speed_rps, PreparedTargetSpeed& prepared) const noexcept;
 
@@ -226,8 +230,9 @@ public:
     /**
      * @brief Set control mode (mechanical/commutation strategy)
      * @param mode Control mode
+     * @return false for an unknown or disabled mode, without changing the drive.
      */
-    void setControlMode(ControlMode mode) noexcept;
+    bool setControlMode(ControlMode mode) noexcept;
 
     /**
      * @brief Select the electrical algorithm (six-step or FOC)
@@ -240,8 +245,9 @@ public:
      * the transition.
      *
      * @param algorithm SIX_STEP or FOC
+     * @return false for an unknown or disabled algorithm, without changing the drive.
      */
-    void setAlgorithm(DriveAlgorithm algorithm) noexcept;
+    bool setAlgorithm(DriveAlgorithm algorithm) noexcept;
 
     /// @brief Currently selected electrical algorithm
     DriveAlgorithm getAlgorithm() const noexcept;
@@ -249,7 +255,7 @@ public:
      *  @note Read under current-ISR ownership, before pwmInterruptHandler().
      */
     int currentReconstructedPhase() const noexcept {
-        return io_.in.algorithm == DriveAlgorithm::FOC && io_.in.drive_mode != DriveMode::NEUTRAL
+        return io_.in.usesFoc() && io_.in.drive_mode != DriveMode::NEUTRAL
             ? int(foc_.reconstructedPhase()) : -1;
     }
     /** @brief Set this current frame's FOC reconstruction choice without changing its raw samples.
@@ -259,7 +265,7 @@ public:
      *        if the frame is aborted, park/reset the drive.
      */
     bool setCurrentReconstructedPhase(unsigned phase) noexcept {
-        return io_.in.algorithm == DriveAlgorithm::FOC && io_.in.drive_mode != DriveMode::NEUTRAL &&
+        return io_.in.usesFoc() && io_.in.drive_mode != DriveMode::NEUTRAL &&
                foc_.setNextReconstructedPhase(phase);
     }
 
@@ -332,7 +338,7 @@ public:
      * @param ki Integral gain
      *
      * Preserves existing output limits.
-     * @return false if the selected numerical profile cannot represent the tuning
+     * @return false if six-step is disabled or the selected numerical profile cannot represent the tuning
      */
     bool setCurrentPi(float kp, float ki) noexcept;
 
@@ -441,7 +447,11 @@ public:
 
 private:
     /// @brief The algorithm currently selected, never null
+#if LIBECU_ENABLE_SIX_STEP
     MotorAlgorithm& algorithm() noexcept;
+#else
+    FocAlgorithm& algorithm() noexcept { return foc_; }
+#endif
 
     // Component references
     PwmInterface& pwm_interface_;
@@ -459,12 +469,9 @@ private:
     Current protection_cap_{};
 #endif
 
-    // Electrical algorithms. Both are constructed and kept alive; only the one
-    // selected by in.algorithm is ticked. Keeping the unselected one around
-    // costs a few hundred bytes and makes switching back an O(1) operation
-    // with no allocation, which matters because A/B-ing FOC against six-step
-    // on the same run is the whole point of having both.
+#if LIBECU_ENABLE_SIX_STEP
     SixStepAlgorithm six_step_;
+#endif
     FocAlgorithm foc_;
 
     // Configuration
