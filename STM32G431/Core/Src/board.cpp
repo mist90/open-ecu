@@ -235,6 +235,9 @@ void HAL_SYSTICK_Callback(void) {
     static uint32_t divider = 0;
     if (adc_running && !adc_driver.serviceRegular(time_us())) pwm_driver.trip();
     if (!control_enabled) return;
+#ifdef THROTTLE_BRAKE_CONTROL
+    motor_controller->setManualBrake(readBrakeButton());
+#endif
     const auto tick = libecu::ActiveTiming::nextSysTick(divider);
     if (tick != libecu::ControlTick::Service) {
         if (tick == libecu::ControlTick::SpeedPiOnly && motor_controller && !pwm_driver.faulted())

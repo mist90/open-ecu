@@ -34,14 +34,15 @@ undervoltage brakes use the FORWARD coordinate frame for both wheel directions.
 `in.braking` means a parking or protective brake is active. The controller then
 uses the Hall/PLL rotor angle and FOC (`in.usesFoc()` is true and `in.openLoop()`
 is false), independent of the traction settings in `in.control_mode` and
-`in.algorithm`. Read `in.target_current` for the actual brake demand.
+`in.algorithm`. Read `in.target_current` for the actual brake demand and
+`in.target_speed_rps` for the service brake's decreasing mechanical speed reference.
 
 `suspendDrive()` gates off the bridge and clears the speed demand, current
 demand and PI history. Releasing a stop does not rearm traction: the caller
 must request a direction and supply a fresh demand. To publish an input sampled
 outside a critical section, read `driveSuspension()` before sampling, then
 compare it again under the lock used to rearm and commit. If the sequence
-changed, a gate-off intervened: discard that sample.
+changed, a gate-off or a brake handover intervened: discard that sample.
 
 ## Which signal drives the motor?
 

@@ -382,19 +382,29 @@ public:
     DriveMode getDriveMode() const noexcept { return requested_mode_; }
     /** @brief Execution mode; NEUTRAL while suspended or coasting in PARKING. */
     DriveMode getEffectiveDriveMode() const noexcept { return io_.in.drive_mode; }
-    /** @brief Gate-off sequence for checking whether a pending traction input is still current. */
+    /** @brief A gate-off or brake handover invalidates previously sampled traction inputs. */
     uint32_t driveSuspension() const noexcept { return suspension_; }
     /** @brief Whether an inhibit or service brake is overriding ordinary traction. */
-    bool driveProtectionActive() const noexcept { return protection_ & (stop_flags | brake_flags); }
+    bool driveProtectionActive() const noexcept {
+        return (protection_ & (stop_flags | brake_flags)) || service_brake_requested_ || manual_brake_requested_;
+    }
     /** @brief Gate off and discard all setpoints, retaining the requested mode. */
     void suspendDrive() noexcept;
     /** @brief Publish the board's independent drive and braking permissions in one transaction. */
     void setDriveProtection(bool inhibited, bool service_brake, bool regen_allowed,
                             bool undervoltage_brake = false) noexcept;
-    /** @brief Publish a manual brake contact independently of the board's protection inputs. */
-    void setManualBrake(bool engaged) noexcept;
+    /** @brief Submit the manual contact; the speed tick applies it independently of the board brake. */
+    void setManualBrake(bool engaged) noexcept { manual_brake_requested_ = engaged; }
+    /** @brief Keep a moving bridge at zero torque on throttle release; caller holds the lock. */
+    bool coastOnThrottleRelease(const CriticalSection&) noexcept;
+    /** @brief First 12 ms after the service brake enabled a previously unpowered wheel. */
+    bool inColdBrakePickup(uint32_t now_us) const noexcept {
+        return cold_brake_pickup_ && uint32_t(now_us - cold_brake_us_) < 12000u;
+    }
+    /** @brief Publish whether the board's DC-link regeneration limit has been exceeded. */
+    void setBrakeBridgeLimiting(bool limiting) noexcept { brake_bridge_limiting_ = limiting; }
     /** @brief Publish measured, filtered DC-link current in amperes; negative current is regeneration. */
-    void setBrakeBridgeCurrent(Current amps) noexcept { brake_bridge_current_ = amps; }
+    void setBrakeBridgeCurrent(Current amps) noexcept { setBrakeBridgeLimiting(amps < number_v<Current, -18>); }
     /** @brief Publish a calibrated temperature in degrees Celsius and apply its configured cut-out. */
     void setBoardTemperature(Temperature c) noexcept;
 
@@ -496,12 +506,19 @@ private:
     volatile uint8_t protection_ = 0;
     volatile DriveMode requested_mode_ = DriveMode::NEUTRAL;
     volatile uint32_t suspension_ = 0;
-    Current brake_bridge_current_{};
+    volatile bool service_brake_requested_ = false, manual_brake_requested_ = false;
+    bool brake_bridge_limiting_ = false, brake_coasting_ = false, cold_brake_pickup_ = false;
+    uint32_t cold_brake_us_ = 0;
     uint32_t parking_origin_ = 0;
     bool brake_from_drive_ = false;
     Profile::PllSpeed parking_threshold_{};
+    bool wheelStopped() const noexcept {
+        return numericAbs(io_.out.pll.speed_steps_s) < parking_threshold_ &&
+               numericAbs(io_.in.velocity_feedback_rps) < number_v<Speed, 1, 10>;
+    }
     bool brakingRequested() const noexcept {
-        return (protection_ & brake_flags) || requested_mode_ == DriveMode::PARKING;
+        return (protection_ & brake_flags) || service_brake_requested_ || manual_brake_requested_ ||
+               requested_mode_ == DriveMode::PARKING;
     }
     bool brakeMotionValid(bool backwards, bool parking) const noexcept {
         const auto speed = io_.out.pll.speed_steps_s;
@@ -510,7 +527,7 @@ private:
         return backwards ? speed < -threshold && direction <= 0 : speed > threshold && direction >= 0;
     }
     void setProtectionBits(uint8_t mask, uint8_t value) noexcept;
-    bool updateBraking() noexcept;
+    bool updateBraking(bool new_speed_sample) noexcept;
     int motoringSign() const noexcept;
     bool regeneration(Current current) const noexcept;
     void applyDriveMode(DriveMode mode) noexcept;
@@ -556,6 +573,8 @@ private:
      */
     void holdVelocityLoop() noexcept;
     void stepSpeedPi(bool new_speed_sample) noexcept;
+    SpeedPi::Output boundedSpeedPi(SpeedPi::Input error, int saturation, SpeedPi::Output integral,
+                                   SpeedPi::Output floor, SpeedPi::Output ceiling, bool new_sample) noexcept;
     void publishSpeedPiOutput(SpeedPi::Output output) noexcept;
 
     /// @brief Refresh physical Hall after a mode change/parking; caller holds CriticalSection.

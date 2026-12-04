@@ -32,6 +32,7 @@ bool uart_ready = false;
 uint32_t interrupt_depth = 0;
 uint32_t saved_primask = 0;
 int32_t zero_counts[3]{};
+bool readBrakeButton() { return HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) == GPIO_PIN_RESET; }
 constexpr int32_t CURRENT_TRIP_COUNTS =
     static_cast<int32_t>(libecu::Stm32Adc::INJECTED_SAMPLE_SUM * 25.0f * ihm08::SHUNT_OHMS *
                          ihm08::CURRENT_GAIN * 4095.0f / ihm08::ADC_REFERENCE);
@@ -317,6 +318,9 @@ extern "C" void board_systick() {
     static uint32_t last_samples = 0;
     if (adc_running && !adc_driver.serviceRegular(time_us())) trip(ADC_FAILURE);
     if (!control_enabled) return;
+#ifdef THROTTLE_BRAKE_CONTROL
+    controller->setManualBrake(readBrakeButton());
+#endif
     const auto tick = libecu::ActiveTiming::nextSysTick(divider);
     if (tick != libecu::ControlTick::Service) {
         if (tick == libecu::ControlTick::SpeedPiOnly && !pwm_driver.faulted())
@@ -462,7 +466,7 @@ public:
         value = adc_driver.convertNativeThrottle(adc_driver.readRawPotentiometer());
         return true;
     }
-    bool brakeEngaged() noexcept override { return HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) == GPIO_PIN_RESET; }
+    bool brakeEngaged() noexcept override { return readBrakeButton(); }
     [[noreturn]] void fail() noexcept override { Error_Handler(); while (true) {} }
 private:
     BoardInfo info_{};

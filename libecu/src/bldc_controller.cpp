@@ -15,7 +15,8 @@
 namespace libecu {
 namespace {
 constexpr bool rolling_limit = motor_config::rolling_integral.amps_per_rps > 0;
-constexpr auto service_brake_max = number_v<BldcController::Current, 636, 10>;
+constexpr auto undervoltage_brake_max = number_v<BldcController::Current, 636, 10>;
+constexpr float brake_deceleration_rps2 = 2.0f;
 }
 
 LIBECU_SLOW_PATH BldcController::BldcController(
@@ -246,7 +247,12 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
     // 5 RPS: parked target current settled at 3.2 A and held, and the next
     // FORWARD applied it as a step - 3.1 A into a stationary rotor inside
     // 40 ms. Releasing from 12 RPS reached the 9.4 A the throttle logs show.
-    if (updateBraking()) return;
+    if (updateBraking(true)) return;
+    if (brake_coasting_) {
+        CriticalSection lock;
+        if (brake_coasting_ && !driveProtectionActive() && wheelStopped()) parkFromCarrier();
+        return;
+    }
     if (io_.in.drive_mode == DriveMode::NEUTRAL) {
         holdVelocityLoop();
         return;
@@ -319,7 +325,7 @@ LIBECU_SLOW_PATH void BldcController::updateProtectionCap(bool limiting) noexcep
 }
 #endif
 LIBECU_SLOW_PATH void BldcController::updateSpeedPi() noexcept {
-    if (updateBraking()) return;
+    if (updateBraking(false)) return;
     stepSpeedPi(false);
 }
 
@@ -330,7 +336,6 @@ LIBECU_SLOW_PATH void BldcController::stepSpeedPi(bool new_speed_sample) noexcep
         holdVelocityLoop();
         return;
     }
-    SpeedPi::Output output;
     // Saturation comes from the live current loop, not the last 100 Hz measurement.
     const int saturation = io_.out.electrical.current_pi_saturation;
 #if LIBECU_SPEED_PI_CURRENT_CAP
@@ -348,18 +353,23 @@ LIBECU_SLOW_PATH void BldcController::stepSpeedPi(bool new_speed_sample) noexcep
     }
     const auto integral = rolling_limit ? speed_integral_ceiling_ :
         pi_speed_controller_.native().integralCeiling();
+    publishSpeedPiOutput(boundedSpeedPi(speed_pi_error_, saturation, integral, floor, ceiling, new_speed_sample));
+}
+
+LIBECU_SLOW_PATH BldcController::SpeedPi::Output BldcController::boundedSpeedPi(
+    SpeedPi::Input error, int saturation, SpeedPi::Output integral, SpeedPi::Output floor,
+    SpeedPi::Output ceiling, bool new_sample) noexcept {
     if constexpr (motor_config::schedule_speed_pi) {
         const auto previous_ki_step = pi_speed_controller_.native().integralStepGain();
-        if (new_speed_sample && params_.schedule_speed_pi) {
+        if (new_sample && params_.schedule_speed_pi) {
             const auto feedback = numberCast<SpeedPi::Input>(io_.in.velocity_feedback_rps);
             pi_speed_controller_.applySampleGains(motor_config::scheduledSpeedGains<SpeedPi::Kernel>(feedback));
         }
-        output = pi_speed_controller_.updateNativeBounded<true>(speed_pi_error_, saturation, integral,
-                                                                floor, ceiling, previous_ki_step);
+        return pi_speed_controller_.updateNativeBounded<true>(error, saturation, integral, floor, ceiling,
+                                                              previous_ki_step);
     } else {
-        output = pi_speed_controller_.updateNativeBounded(speed_pi_error_, saturation, integral, floor, ceiling);
+        return pi_speed_controller_.updateNativeBounded(error, saturation, integral, floor, ceiling);
     }
-    publishSpeedPiOutput(output);
 }
 
 LIBECU_SLOW_PATH void BldcController::publishSpeedPiOutput(SpeedPi::Output output) noexcept {
@@ -439,6 +449,8 @@ bool BldcController::commitNativeTargetSpeed(const PreparedTargetSpeed& prepared
                                             const CriticalSection&) noexcept {
     if (prepared.owner_ != this || io_.in.drive_mode == DriveMode::NEUTRAL) return false;
     if (brakingRequested() || (protection_ & stop_flags)) return false;
+    if (brake_coasting_ && requested_mode_ != io_.in.drive_mode) return false;
+    if (prepared.limited_speed_ != Speed{}) brake_coasting_ = false;
 #if LIBECU_ENABLE_OPEN_LOOP
     io_.in.field_rate = prepared.rate_;
 #endif
@@ -457,7 +469,9 @@ void BldcController::setCurrent(float current_a) noexcept
     __asm__ volatile("" : : "m"(current) : "memory");
     CriticalSection cs;
     if (io_.in.drive_mode == DriveMode::NEUTRAL || brakingRequested() || (protection_ & stop_flags)) return;
+    if (brake_coasting_ && requested_mode_ != io_.in.drive_mode) return;
     if (regeneration(current)) { io_.in.target_current = {}; return; }
+    if (current != Current{}) brake_coasting_ = false;
 #if LIBECU_SPEED_PI_CURRENT_CAP
     io_.in.target_current = numericClamp(current, -protection_cap_, protection_cap_);
 #else
@@ -613,6 +627,7 @@ void BldcController::clearParkedCommands() noexcept {
     clearParkedCommands();
     io_.in.braking = false;
     brake_from_drive_ = false;
+    cold_brake_pickup_ = brake_coasting_ = false;
     ++suspension_;
 }
 
@@ -671,13 +686,20 @@ void BldcController::suspendDrive() noexcept {
 
 void BldcController::setDriveProtection(bool inhibited, bool service_brake, bool regen_allowed,
                                         bool undervoltage_brake) noexcept {
-    const uint8_t flags = (inhibited ? Inhibit : 0) | (service_brake ? ServiceBrake : 0) |
-                          (regen_allowed ? 0 : NoRegen) | (undervoltage_brake ? UndervoltageBrake : 0);
-    setProtectionBits(Inhibit | ServiceBrake | NoRegen | UndervoltageBrake, flags);
+    const uint8_t flags = (inhibited ? Inhibit : 0) | (regen_allowed ? 0 : NoRegen) |
+                          (undervoltage_brake ? UndervoltageBrake : 0);
+    CriticalSection lock;
+    service_brake_requested_ = service_brake;
+    setProtectionBits(Inhibit | NoRegen | UndervoltageBrake, flags);
 }
 
-void BldcController::setManualBrake(bool engaged) noexcept {
-    setProtectionBits(ManualBrake, engaged ? ManualBrake : 0);
+bool BldcController::coastOnThrottleRelease(const CriticalSection&) noexcept {
+    if (io_.in.drive_mode > DriveMode::REVERSE || protection_ || wheelStopped()) return false;
+    if (io_.in.control_mode != ControlMode::CLOSED_LOOP_TORQUE)
+        setControlMode(ControlMode::CLOSED_LOOP_TORQUE);
+    io_.in.target_speed_rps = {};
+    io_.in.target_current = {};
+    return true;
 }
 
 void BldcController::setBoardTemperature(Temperature c) noexcept {
@@ -696,6 +718,19 @@ void BldcController::setProtectionBits(uint8_t mask, uint8_t value) noexcept {
     const bool stop_changed = bool(previous & stop_flags) != bool(next & stop_flags);
     const bool handle_changed = bool(previous & handle_flags) != bool(next & handle_flags);
     const bool regen_revoked = (changed & NoRegen) && (next & NoRegen);
+    if (handle_changed && !(changed & ~handle_flags) && !(next & (stop_flags | NoRegen | UndervoltageBrake)) &&
+        requested_mode_ != DriveMode::PARKING && io_.in.drive_mode <= DriveMode::REVERSE &&
+        io_.in.algorithm == DriveAlgorithm::FOC && io_.in.control_mode != ControlMode::OPEN_LOOP && !wheelStopped()) {
+        io_.in.braking = cold_brake_pickup_ = false;
+        brake_coasting_ = !(next & handle_flags);
+        speed_pi_ready_ = false;
+        velocity_ramp_needs_seed_ = true;
+        pi_speed_controller_.reset();
+        io_.in.target_speed_rps = {};
+        io_.in.target_current = {};
+        ++suspension_; // Retire traction commands without resetting the conducting d/q loop.
+        return;
+    }
     if (stop_changed || handle_changed || (changed & UndervoltageBrake) ||
         (regen_revoked && (brakingRequested() || io_.in.openLoop()))) {
         const bool driving = io_.in.drive_mode != DriveMode::NEUTRAL && !io_.in.braking;
@@ -709,7 +744,10 @@ void BldcController::setProtectionBits(uint8_t mask, uint8_t value) noexcept {
     }
 }
 
-LIBECU_SLOW_PATH bool BldcController::updateBraking() noexcept {
+LIBECU_SLOW_PATH bool BldcController::updateBraking(bool new_speed_sample) noexcept {
+    const uint8_t handles = (service_brake_requested_ ? ServiceBrake : 0) |
+                            (manual_brake_requested_ ? ManualBrake : 0);
+    if ((protection_ & handle_flags) != handles) setProtectionBits(handle_flags, handles);
     const uint32_t epoch = suspension_;
     if (!brakingRequested()) return false;
     if ((protection_ & (stop_flags | NoRegen)) || !io_.in.is_running || pwm_cancelled_ ||
@@ -722,15 +760,20 @@ LIBECU_SLOW_PATH bool BldcController::updateBraking() noexcept {
     const auto rps = divideByInteger<Speed>(numericAbs(speed), params_.num_poles * BLDC_NUM_PHASES);
     const int rpm = roundInteger(scaleInteger<Speed>(rps, 60));
     const bool low_voltage = protection_ & UndervoltageBrake;
-    const bool handle_moving = (active || brake_from_drive_) ? rpm > 44 : !backwards && rpm > 66;
+    const bool handle = !parking && !low_voltage;
+    const bool cold = io_.in.drive_mode == DriveMode::NEUTRAL;
+    const Speed measured = numericAbs(io_.in.velocity_feedback_rps);
+    const bool handle_moving = !wheelStopped() &&
+        (!cold || (measured >= number_v<Speed, 1, 5> && !backwards));
     if (!(parking || low_voltage || handle_moving) || !brakeMotionValid(backwards, parking) ||
         (backwards ? previous < Current{} : previous > Current{}) || io_.out.measured_position > 5) {
-        if (active) suspendDrive();
+        if (!cold) suspendDrive();
         brake_from_drive_ = false;
         return true;
     }
 
     Current limit, step;
+    Speed reference{};
     const uint32_t sector = io_.out.hall.periodOrdinal();
     if (parking) {
         // One amp per Hall sector travelled from this push's origin, plus rotor-speed damping.
@@ -739,37 +782,47 @@ LIBECU_SLOW_PATH bool BldcController::updateBraking() noexcept {
         limit = std::min(number_v<Current, 15>, number<Current>(travel) + damping);
         step = number_v<Current, 100, ActiveTiming::SPEED_PI_HZ>;
     } else {
-        Current bus_floor = number_v<Current, -18>;
-        if (low_voltage) {
-            limit = scaleInteger<Current>(rps, 10); // 10 A per mechanical RPS towards rest.
-        } else {
-            int ma;
-            if (rpm < 220) ma = (rpm - 44) * 26800 / 176;
-            else if (rpm < 506) ma = 26800 + (rpm - 220) * 8900 / 286;
-            else ma = 35700 + (std::min(rpm, 550) - 506) * 35800 / 44;
-            limit = scaleInteger<Current>(number_v<Fraction, 1, 1000>, ma);
-            bus_floor = scaleInteger<Current>(number_v<Fraction, -18, 22>, std::min(rpm - 44, 22));
-        }
-        limit = std::min(service_brake_max, limit);
+        limit = (protection_ & handle_flags) ? limits_.max_current : undervoltage_brake_max;
+        if (low_voltage) limit = std::min(limit, scaleInteger<Current>(rps, 10));
         step = number_v<Current, 500, ActiveTiming::SPEED_PI_HZ>;
-        if (brake_bridge_current_ < bus_floor)
+        if (brake_bridge_limiting_)
             limit = std::min(limit, std::max(Current{}, numericAbs(previous) - step));
     }
     limit = std::min(limit, limits_.max_brake_current);
 #if LIBECU_SPEED_PI_CURRENT_CAP
     limit = std::min(limit, protection_cap_);
 #endif
-    const auto amps = std::min(limit, numericAbs(previous) + step);
+    auto amps = std::min(limit, numericAbs(previous) + step);
+    if (handle) {
+        constexpr Speed decrement = constant<Speed>(brake_deceleration_rps2 / ActiveTiming::SPEED_PI_HZ);
+        static_assert(decrement > Speed{});
+        if (!active) pi_speed_controller_.reset();
+        reference = active ? std::max(Speed{}, io_.in.target_speed_rps - decrement) : measured;
+        const int saturation = io_.out.electrical.current_pi_saturation;
+        amps = numberCast<Current>(boundedSpeedPi(numberCast<SpeedPi::Input>(measured - reference),
+            backwards ? saturation : -saturation, numberCast<SpeedPi::Output>(limits_.max_current), {},
+            numberCast<SpeedPi::Output>(amps), !active || new_speed_sample));
+    }
     __asm__ volatile("" : : "m"(amps) : "memory");
     CriticalSection lock;
     if (epoch != suspension_ || pwm_cancelled_ || io_.out.hall.isFaulted() || io_.out.measured_position > 5 ||
         !brakeMotionValid(backwards, parking)) return true;
-    if (!active && amps > Current{}) {
+    if (!active && (handle || amps > Current{})) {
         parking_origin_ = sector;
         io_.in.braking = true;
-        applyDriveMode(parking ? DriveMode::PARKING : DriveMode::FORWARD);
+        if (cold || !handle) {
+            applyDriveMode(parking ? DriveMode::PARKING : DriveMode::FORWARD);
+            if (handle && !brake_from_drive_ && io_.in.braking) {
+                cold_brake_us_ = time_us();
+                cold_brake_pickup_ = true;
+            }
+        } else io_.in.drive_mode = DriveMode::FORWARD;
     }
-    if (io_.in.braking) io_.in.target_current = backwards ? amps : -amps;
+    if (cold_brake_pickup_ && !inColdBrakePickup(time_us())) cold_brake_pickup_ = false;
+    if (io_.in.braking) {
+        io_.in.target_speed_rps = reference;
+        io_.in.target_current = backwards ? amps : -amps;
+    }
     return true;
 }
 

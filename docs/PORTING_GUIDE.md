@@ -42,8 +42,8 @@ zero (the STM32 default) uses the ordinary drive rating. The shared main caps
 either rating at the selected motor's `BLDC_MAX_CURRENT`. A controller built
 directly with `MotorControlParams` can supply its qualified braking limit in
 `max_brake_current` (zero uses `max_current`). PARKING is additionally capped
-at 15 A and the service and undervoltage brakes at 63.6 A, independently of
-the negative traction-current rail and the `AT+CUR` setter range.
+at 15 A, the service brake at the drive rating, and the undervoltage brake at
+63.6 A. The negative traction-current rail is independent of these limits.
 
 In FOC the d/q current PIs turn current errors into voltage requests for PWM.
 The generic motor calibration permits optional d/q decoupling; `MOTOR_1`
@@ -92,10 +92,13 @@ for field ownership.
 `BldcController::setDriveProtection(inhibited, service_brake, regen_allowed,
 undervoltage_brake)` publishes the board's four inputs together. A hard
 inhibit keeps the gates off. Service and undervoltage brake requests override
-traction and use Hall-tracked FOC. If regeneration is forbidden, those brakes
+traction and use Hall-tracked FOC. The speed tick consumes the manual and board
+brake contacts together. Both STM32 ports sample the physical contact in SysTick
+when manual control is enabled. If regeneration is forbidden, those brakes
 and PARKING coast; ordinary closed-loop traction can still apply current in
 the motoring direction. A board with a DC-link current measurement can publish
-it in amperes with `setBrakeBridgeCurrent()` (negative means regeneration).
+it in amperes with `setBrakeBridgeCurrent()` (below −18 A reduces braking), or
+publish its own threshold decision with `setBrakeBridgeLimiting()`.
 Voltage thresholds, sensor calibration and hardware trips belong to the port.
 
 By default both STM32 ports tolerate short Hall glitches in normal traction.

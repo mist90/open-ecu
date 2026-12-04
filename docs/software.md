@@ -88,13 +88,17 @@ rating. With the default motors and board ratings the limits are:
 | STM32G431 / JK42BLS01 | 6 A | 6 A |
 | STM32F410 / MOTOR_1 | 15 A | 20 A |
 
-The service brake can engage from a forward coast above **66 RPM**. Applied
-during traction, it can brake either direction above **44 RPM**. It releases at
-44 RPM or below; these thresholds use mechanical speed rounded to whole RPM.
+The service brake starts with the measured wheel speed as its reference and
+ramps it down at **2 mechanical RPS/s**. The speed PI commands only opposing
+torque. A moving closed-loop FOC bridge keeps its current integrators on
+handover. A previously unpowered wheel needs at least **0.2 RPS** of forward
+motion for pickup. Below **0.1 RPS** on both PLL and speed feedback the bridge
+parks. Releasing the handle or the manual throttle while moving requests zero
+torque; the previous traction command is not restored.
 An undervoltage brake request instead opposes motion in either direction at
 10 A per mechanical RPS, without the service brake's entry threshold. Both
-use rotor-tracked FOC and the configured brake rating. If PARKING is selected
-its lower ceiling still applies. A hard inhibit or regeneration ban takes
+use rotor-tracked FOC; the service brake also obeys the drive current rating.
+If PARKING is selected its lower ceiling still applies. A hard inhibit or regeneration ban takes
 precedence over all three brakes; see the [board protection inputs](PORTING_GUIDE.md#board-protection-inputs).
 
 ## Speed-loop tuning

@@ -22,7 +22,7 @@ namespace {
 /**
  * @brief Closed-throttle dead-band, as a fraction of full scale
  *
- * Below this the throttle counts as released and the drive parks. It has to
+ * Below this the throttle counts as released and requests zero torque. It has to
  * clear the potentiometer's own noise - a few LSB of a 12-bit conversion,
  * around 0.001 - without swallowing usable travel at the bottom of the sweep.
  * 1 % is a starting point, not a measurement: check it on the bench against
@@ -221,6 +221,7 @@ int main(void)
             return;
         }
         needs_idle = false;
+        if (idle && motor_controller.coastOnThrottleRelease(lock)) return;
         motor_controller.setControlMode(libecu::ControlMode::CLOSED_LOOP_VELOCITY);
         const auto wanted = idle ? libecu::DriveMode::NEUTRAL : libecu::DriveMode::FORWARD;
         motor_controller.setDriveMode(wanted);

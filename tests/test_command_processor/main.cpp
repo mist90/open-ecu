@@ -197,10 +197,11 @@ class TestBoard final : public Board {
             const float speed = numberCast<float>(in.target_speed_rps);
             const float target = expected.output == Output::Drive ? .49f * BLDC_MAX_SPEED : 0.f;
             const float amps = numberCast<float>(in.target_current);
-            const bool torque = expected.output == Output::Drive ? amps > 0 :
-                                expected.output == Output::Brake ? amps < 0 : amps == 0;
+            const bool torque = expected.output == Output::Drive ? amps > 0 : amps == 0;
+            const bool reference = expected.output == Output::Brake ? speed > 0 && speed <= 2 :
+                                   std::abs(speed - target) < .001f;
             const bool active = expected.output != Output::Off;
-            const bool matches = pwm_.enabled == active && std::abs(speed - target) < .001f && torque &&
+            const bool matches = pwm_.enabled == active && reference && torque &&
                                  requested == expected.requested &&
                                  effective == (active ? DriveMode::FORWARD : DriveMode::NEUTRAL);
             if (!matches) std::printf("Manual trace tick %u: requested=%d effective=%d target=%.4f Iq=%.4f\n",
@@ -212,10 +213,13 @@ class TestBoard final : public Board {
         pwm_.allow_enable = next.output != Output::Off;
         switch (next.event) {
         case Event::BrakeOn: button_ = true; break;
-        case Event::BrakeOff:
+        case Event::BrakeOff: {
             button_ = false;
-            const_cast<MotorIo&>(controller_->io()).out.pll.speed_steps_s = {};
+            auto& io = const_cast<MotorIo&>(controller_->io());
+            io.out.pll.speed_steps_s = {};
+            io.in.velocity_feedback_rps = io.in.current_speed_rps = {};
             break;
+        }
         case Event::HardStop: controller_->setDriveProtection(true, false, true); break;
         case Event::Release: controller_->setDriveProtection(false, false, true); break;
         case Event::Pulse: pulse(); break;
@@ -229,6 +233,8 @@ class TestBoard final : public Board {
             break;
         default: break;
         }
+        controller_->setManualBrake(button_);
+        controller_->updateSpeedPi(); // Both STM32 ports sample the contact before returning to the foreground.
         return true;
     }
     bool button_ = false;
@@ -308,12 +314,15 @@ public:
         controller_->setDriveMode(DriveMode::NEUTRAL);
         const float board_brake = info_.max_brake_current_a > 0 ? info_.max_brake_current_a : info_.max_drive_current_a;
         const float brake_limit = std::min(BLDC_MAX_CURRENT, board_brake);
-        const_cast<MotorIo&>(controller_->io()).out.pll.speed_steps_s =
-            number<ActiveNumericProfile::PllSpeed>(BLDC_NUM_POLES * 30); // 600 RPM.
+        auto& io = const_cast<MotorIo&>(controller_->io());
+        io.out.pll.speed_steps_s = number<ActiveNumericProfile::PllSpeed>(BLDC_NUM_POLES * 30); // 600 RPM.
+        io.in.velocity_feedback_rps = number_v<BldcController::Speed, 10>;
+        check(controller_->setSpeedPi(20, 0), "brake test configures its speed PI");
         controller_->setDriveProtection(false, true, true);
-        for (unsigned i = 0; i < ActiveTiming::SPEED_PI_HZ / 5; ++i) controller_->updateSpeedPi();
-        check(std::abs(numberCast<float>(controller_->io().in.target_current) + std::min(63.6f, brake_limit)) < .001f,
-              "service braking respects the installed motor/board phase rating");
+        for (unsigned i = 0; i < ActiveTiming::SPEED_PI_HZ * 2; ++i) controller_->updateSpeedPi();
+        const float service_limit = std::min(info_.max_drive_current_a, brake_limit);
+        check(std::abs(numberCast<float>(io.in.target_current) + service_limit) < .001f,
+              "service braking respects both the installed drive and brake ratings");
         controller_->setDriveProtection(false, false, true);
         controller_->setDriveMode(DriveMode::PARKING);
         for (unsigned i = 0; i < ActiveTiming::SPEED_PI_HZ / 5; ++i) controller_->updateSpeedPi();

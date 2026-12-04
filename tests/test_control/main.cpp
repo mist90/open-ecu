@@ -1126,12 +1126,16 @@ struct BrakeFixture {
     }
 
     void setRotorRpm(int rpm) {
-        auto& pll = const_cast<MotorIo&>(drive.io()).out.pll;
-        pll.speed_steps_s = number<ActiveNumericProfile::PllSpeed>(rpm * drive.getParams().num_poles * 3, 60);
+        auto& io = const_cast<MotorIo&>(drive.io());
+        io.out.pll.speed_steps_s = number<ActiveNumericProfile::PllSpeed>(rpm * drive.getParams().num_poles * 3, 60);
+        io.in.velocity_feedback_rps = number<BldcController::Speed>(rpm, 60);
     }
     void sample(int rpm, unsigned steps = 1) {
         setRotorRpm(rpm);
-        for (unsigned i = 0; i < steps; ++i) drive.updateSpeedPi();
+        for (unsigned i = 0; i < steps; ++i) {
+            fake_time_us += 1000000 / ActiveTiming::SPEED_PI_HZ;
+            drive.updateSpeedPi();
+        }
     }
     float amps() const { return numberCast<float>(drive.io().in.target_current); }
 };
@@ -1140,6 +1144,9 @@ static void testBrakeEnvelope() {
     auto params = makeParams();
     params.max_current = 45;
     params.max_brake_current = 80;
+    params.algorithm = DriveAlgorithm::FOC;
+    params.speed_pi.kp = 11;
+    params.speed_pi.ki = 3;
     BrakeFixture rig(params);
     auto& drive = rig.drive;
     auto& pwm = rig.pwm;
@@ -1148,67 +1155,101 @@ static void testBrakeEnvelope() {
     drive.setDriveProtection(false, true, true);
     rig.sample(-550);
     check(!pwm.enabled, "handle cannot start a parked bridge into reverse motion");
-    rig.sample(66);
-    check(!pwm.enabled, "handle stays off at its coasting entry threshold");
-    rig.sample(67);
+    rig.sample(11);
+    check(!pwm.enabled, "a held brake does not energize a coast below 0.2 mechanical RPS");
+    rig.sample(540);
     const float step = 500.f / ActiveTiming::SPEED_PI_HZ;
-    check(pwm.enabled && std::abs(rig.amps() + std::min(step, 3.502f)) < .002f && in.usesFoc() &&
+    check(pwm.enabled && rig.amps() == 0 && numberCast<float>(in.target_speed_rps) == 9 && in.usesFoc() &&
+          drive.inColdBrakePickup(fake_time_us) &&
           drive.getDriveMode() == DriveMode::NEUTRAL && drive.getEffectiveDriveMode() == DriveMode::FORWARD,
-          "handle on a forward coast starts the physical FOC brake at the PI slew rate");
+          "cold brake starts FOC at the measured speed and zero torque");
     const auto enables = pwm.enables;
     drive.setDriveMode(DriveMode::NEUTRAL);
     drive.setCurrent(40);
     drive.setTargetSpeed(12);
     drive.brakeToZeroSpeed();
-    check(rig.amps() < 0 && in.target_speed_rps == BldcController::Speed{} && pwm.enables == enables,
+    check(!rig.amps() && numberCast<float>(in.target_speed_rps) == 9 && pwm.enables == enables,
           "repeated idle or drive setters cannot interrupt or override the handle");
-    constexpr unsigned settle = ActiveTiming::SPEED_PI_HZ / 5;
-    struct Point { int rpm; float amps; };
-    constexpr Point envelope[] = {{55, 1.675f}, {66, 3.35f}, {100, 8.527f}, {220, 26.8f},
-                                  {506, 35.7f}, {550, 63.6f}, {600, 63.6f}};
-    for (const auto& point : envelope) {
-        rig.sample(point.rpm, settle);
-        check(std::abs(rig.amps() + point.amps) < .002f, "service brake follows the phase-current envelope");
-    }
+    rig.sample(540, ActiveTiming::SPEED_PI_HZ / 2);
+    check(std::abs(numberCast<float>(in.target_speed_rps) - 8) < .003f && rig.amps() < -6 && rig.amps() > -20 &&
+          !drive.inColdBrakePickup(fake_time_us), "after half a second the reference has fallen by one RPS");
+    rig.sample(300);
+    check(!rig.amps(), "the brake cannot drive a rotor that slowed faster than the reference");
+    rig.sample(540, 5 * ActiveTiming::SPEED_PI_HZ);
+    check(in.target_speed_rps == BldcController::Speed{} && rig.amps() == -45, "service brake uses the drive rating");
     drive.setBrakeBridgeCurrent(number_v<BldcController::Current, -19>);
     rig.sample(550);
-    check(std::abs(rig.amps() + 63.6f - step) < .002f, "excess DC-link regeneration weakens the brake immediately");
+    check(std::abs(rig.amps() + 45 - step) < .002f, "excess DC-link regeneration weakens the brake immediately");
     drive.setBrakeBridgeCurrent(number_v<BldcController::Current, -18>);
     rig.sample(550, 2);
-    check(std::abs(rig.amps() + 63.6f) < .002f, "DC-link equality permits the full service brake");
-    drive.setBrakeBridgeCurrent(number_v<BldcController::Current, -9>);
-    rig.sample(55, settle);
-    drive.setBrakeBridgeCurrent(number_v<BldcController::Current, -91, 10>);
-    rig.sample(55);
-    check(std::abs(rig.amps() + std::max(0.f, 1.675f - step)) < .002f, "55 RPM uses the -9 A DC-link threshold");
-    drive.setBrakeBridgeCurrent({});
-    rig.sample(50, settle);
+    check(rig.amps() == -45, "DC-link equality permits the full service brake");
     drive.setManualBrake(true);
     drive.setDriveProtection(false, false, true);
-    rig.sample(50);
+    rig.sample(540);
     drive.setDriveProtection(false, true, true);
     drive.setManualBrake(false);
-    rig.sample(50);
-    check(pwm.enabled && pwm.enables == enables && std::abs(rig.amps() + .913f) < .002f,
-          "overlapping manual and external handle sources preserve braking below the coasting entry speed");
-    rig.sample(44);
-    check(!pwm.enabled && !rig.amps(), "handle releases the bridge on its lower equality boundary");
-    rig.sample(55, 2);
-    check(!pwm.enabled, "a stopped brake does not chatter back on between the two handle thresholds");
+    rig.sample(540);
+    check(pwm.enabled && pwm.enables == enables && rig.amps() == -45,
+          "transferring between manual and board brake sources does not restart the ramp");
+    rig.sample(6);
+    check(pwm.enabled, "0.1 RPS equality is not below the stop threshold");
+    rig.sample(5);
+    check(!pwm.enabled && !rig.amps(), "the bridge is parked below 0.1 RPS");
+    rig.sample(8, 2);
+    check(!pwm.enabled, "a held brake does not restart between the two speed thresholds");
+    rig.sample(300, 10);
     drive.setDriveProtection(false, false, true);
+    rig.sample(300);
+    check(pwm.enabled && !rig.amps() && drive.getDriveMode() == DriveMode::NEUTRAL,
+          "a released moving brake coasts without replaying the old direction");
+    drive.setCurrent(10);
+    check(!rig.amps(), "a coasting bridge in requested NEUTRAL still needs an explicit direction");
+    rig.setRotorRpm(0);
+    drive.update();
+    check(!pwm.enabled, "the slow update parks the coasting wheel at rest");
     drive.setDriveMode(DriveMode::REVERSE);
     drive.setCurrent(10);
+    rig.setRotorRpm(-540);
+    const unsigned warm_enables = pwm.enables;
     drive.setDriveProtection(false, true, true);
-    rig.sample(-550, settle);
-    check(pwm.enabled && drive.getDriveMode() == DriveMode::REVERSE && std::abs(rig.amps() - 63.6f) < .002f,
-          "handle asserted on a driving reverse wheel uses opposing physical Iq and the same cap");
+    drive.setCurrent(11);
+    drive.pwmInterruptHandler();
+    check(!in.braking && rig.amps() == 10 && pwm.enables == warm_enables,
+          "a pending brake rejects new traction immediately but waits for the speed tick to hand over");
+    rig.sample(-540);
+    check(pwm.enabled && pwm.enables == warm_enables && !drive.inColdBrakePickup(fake_time_us) && !rig.amps(),
+          "a moving FOC hands over without a gate cycle or initial torque step");
+    rig.sample(-540, 5 * ActiveTiming::SPEED_PI_HZ);
+    check(pwm.enables == warm_enables && drive.getDriveMode() == DriveMode::REVERSE && rig.amps() == 45,
+          "the warm reverse handover applies opposing physical Iq within the drive rating");
     drive.setDriveProtection(false, true, false);
-    rig.sample(-550, settle);
+    rig.sample(-550, 2);
     drive.setDriveMode(DriveMode::FORWARD);
     drive.setCurrent(3);
     drive.setTargetSpeed(3);
     check(!pwm.enabled && !rig.amps() && in.target_speed_rps == BldcController::Speed{},
           "handle plus blocked regeneration always coasts, even after a new command");
+}
+
+static void testMovingThrottleRelease() {
+    auto params = makeParams();
+    params.algorithm = DriveAlgorithm::FOC;
+    BrakeFixture rig(params);
+    auto& drive = rig.drive;
+    drive.setDriveMode(DriveMode::FORWARD);
+    drive.setTargetSpeed(4);
+    rig.setRotorRpm(120);
+    const unsigned enables = rig.pwm.enables;
+    {
+        CriticalSection lock;
+        check(drive.coastOnThrottleRelease(lock), "a released throttle takes a moving bridge to zero torque");
+    }
+    serviceInterval(drive);
+    check(rig.pwm.enabled && rig.pwm.enables == enables && !rig.amps() &&
+          drive.io().in.target_speed_rps == BldcController::Speed{}, "coasting cannot restore the old speed request");
+    rig.setRotorRpm(0);
+    CriticalSection lock;
+    check(!drive.coastOnThrottleRelease(lock), "the manual loop can park once both speed estimates settle");
 }
 
 static void testUndervoltageAndRecovery(int sign) {
@@ -1380,6 +1421,7 @@ static void testBrakingPublication() {
     BrakeFixture rig(makeParams());
     auto& drive = rig.drive;
     drive.setDriveProtection(false, true, true);
+    rig.sample(0); // Accept the request before interrupting preparation of a moving brake.
     static BrakeFixture* interrupted;
     interrupted = &rig;
     before_mask_hook = [] { interrupted->drive.parkFromCarrier(); };
@@ -1424,11 +1466,11 @@ static void testProtectionCap() {
     drive.setDriveMode(DriveMode::NEUTRAL);
     drive.updateProtectionCap(false);
     drive.setDriveProtection(false, true, true);
-    rig.sample(550, ActiveTiming::SPEED_PI_HZ / 5);
-    check(std::abs(rig.amps() + 63.6f) < .001f, "an independently rated brake can use its phase rail after recovery");
+    rig.sample(550, 3 * ActiveTiming::SPEED_PI_HZ);
+    check(rig.amps() == -params.max_current, "the service brake cannot exceed the drive rating after recovery");
     drive.updateProtectionCap(true);
     drive.updateSpeedPi();
-    check(std::abs(rig.amps() + 63.6f - reduction) < .001f, "the protective brake also respects the overload rail");
+    check(std::abs(rig.amps() + params.max_current - reduction) < .001f, "the protective brake respects the overload rail");
 
     params.acceleration_rate = motor_config::soft_start_rps2;
     params.speed_pi.kp = 0;
@@ -1478,7 +1520,7 @@ static void testBrakeInterlocks() {
     BrakeFixture rig(params);
     auto& drive = rig.drive;
     drive.setDriveProtection(false, true, true);
-    rig.sample(120);
+    rig.sample(120, 2);
     check(rig.pwm.enabled && rig.amps() < 0, "handle brake operates on a healthy Hall");
     rig.hall.position = HALL_POSITION_INVALID;
     drive.hallSensorInterruptHandler();
@@ -1895,6 +1937,7 @@ static void testFrozenRotorClock() {
 
 int main() {
     testBrakeEnvelope();
+    testMovingThrottleRelease();
     for (int direction : {-1, 1}) {
         testUndervoltageAndRecovery(direction);
         testNoRegeneration(direction);
