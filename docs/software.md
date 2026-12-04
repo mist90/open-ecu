@@ -464,26 +464,20 @@ from the speed PI. Both run at **20 kHz** on STM32, with
 [board-specific feedback filtering](#current-feedback-filtering).
 
 ```text
-ed = wd * (Id* - filtered_Id)     Vd_requested = Kp*ed + integral_d
-eq = wq * (Iq* - filtered_Iq)     Vq_requested = Kp*eq + integral_q
+ed = Id* - filtered_Id     Vd_requested = Kp_d*ed + integral_d
+eq = Iq* - filtered_Iq     Vq_requested = Kp_q*eq + integral_q
 ```
 
-Both axes use **Kp = 0.549775 V/A, Ki = 516.792 V/(A·s)**. The weights use
-the magnitude of electrical PLL speed; for this 120-sector/rev motor:
+`MOTOR_1` sets two independent pairs in `motor_config.hpp`:
 
-| Mechanical speed | d-axis error weight | q-axis error weight |
-|---|---:|---:|
-| Up to 0.5 RPS (60 sectors/s) | 1/16 | 1/16 |
-| 0.5–0.625 RPS | Linear rise to 1 | Linear rise to 1 |
-| 0.625–3 RPS | 1 | 1 |
-| 3–4 RPS (360–480 sectors/s) | 1 | Linear fall to 1/16 |
-| At or above 4 RPS | 1 | 1/16 |
+| Axis | Calibration | Kp (V/A) | Ki (V/(A·s)) |
+|---|---|---:|---:|
+| d | `foc_d_current_pi` | 0.549775 | 516.792 |
+| q | `foc_q_current_pi` | 0.008590234375 | 8.074875 |
 
-At 4 RPS (240 RPM) the effective q gains are about **0.0344 V/A** and
-**32.3 V/(A·s)**. The q PI corrects measured current error more slowly at
-that speed; the `Iq*` setpoint is unchanged. JK42BLS01 uses unit weights on both axes.
+Each PI uses the full signed current error at every speed. JK42BLS01 uses the same model-derived pair on both axes.
 
-After voltage limiting, each axis integral receives `Ki*Ts*error`, followed, when enabled,
+After voltage limiting, each axis integral receives its own `Ki*Ts*error`, followed, when enabled,
 by `Kb*(limited-requested)`. Here FOC `Kb` is a **dimensionless per-sample
 fraction**, normally 1; it differs from the time-scaled `Kb` of the generic
 speed/six-step PI. Integrals are also bounded by the available voltage scale.
@@ -545,8 +539,8 @@ The cutoff belongs to the board's analog front end and is published through
 | STM32G431 | Bypass |
 
 At 20 kHz sampling, the 2-kHz filter has `alpha ~= 0.455887`. The MOTOR_1
-calibration stores `Kp = 0.549775 V/A`, `Ki = 516.792 V/(A*s)`. This pair
-corresponds to a 125-Hz model input with R=0.658 ohm and L=0.7 mH.
+d-axis pair `Kp = 0.549775 V/A`, `Ki = 516.792 V/(A*s)` corresponds to a
+125-Hz model input with R=0.658 ohm and L=0.7 mH.
 The resistance estimate includes inverter drops and is an upper bound;
 125 Hz is not a measured closed-loop bandwidth.
 

@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 
 using namespace libecu;
 namespace {
@@ -103,7 +105,7 @@ MotorControlParams params() {
     const auto& initial = motor_config::speed_pi_curve[0];
     p.speed_pi = {initial.kp, initial.ki, p.max_current, p.min_current,
                   std::min(p.max_current, motor_config::speed_integral_max_a), -4, 2};
-    p.foc_current_regulator = motor_config::foc_current_pi;
+    p.foc_current_regulator = {motor_config::foc_d_current_pi, motor_config::foc_q_current_pi};
     p.foc.max_duty_cycle = p.max_duty_cycle;
     p.foc.max_modulation = std::min(max_duty, ihm08::MAX_MODULATION);
     p.foc.low_side_clamped_pwm = ihm08::LOW_SIDE_CLAMPED_PWM;
@@ -115,7 +117,7 @@ MotorControlParams params() {
 }
 
 struct Wheel {
-    double n = 0, position, iq = 0;
+    double n = 0, position, id = 0, iq = 0;
     const double inertia, drag, response = -std::expm1(-dt * R / L);
     explicit Wheel(double kg, double initial)
         : position(initial), inertia(.00625 + kg * radius * radius),
@@ -133,6 +135,7 @@ struct Wheel {
         const double mean_a = a_eq + (io.ia - a_eq) * avg, mean_b = b_eq + (io.ib - b_eq) * avg;
         io.ia += (a_eq - io.ia) * response;
         io.ib += (b_eq - io.ib) * response;
+        id = c * mean_a + s * mean_b;
         iq = -s * mean_a + c * mean_b;
         const double predicted = n + dt * kt * (iq - .0484 * n) / (turn * inertia);
         const double loss = dt * (drag + load) / (turn * inertia);
@@ -147,11 +150,80 @@ enum Scene {
     From3,
     From5,
     HoldPulse,
-    Sweep
+    Sweep,
+    CurrentPi
 };
-const char* labels[] = {"quiet", "pulse", "3to4", "5to4", "hold-pulse", "sweep"};
+const char* labels[] = {"quiet", "pulse", "3to4", "5to4", "hold-pulse", "sweep", "current-pi"};
 
-void run(double kg, const MotorControlParams& tuning, Scene scene, double initial, FILE* trace) {
+enum class BrakeProfile { Off, Step, Triangle };
+struct LoadWindow {
+    const char* name;
+    unsigned seconds;
+    BrakeProfile profile;
+
+    double brake(unsigned frame, double peak_nm) const {
+        if (profile == BrakeProfile::Step) return peak_nm;
+        if (profile == BrakeProfile::Off) return 0;
+        const unsigned half = seconds * Hz / 2;
+        return peak_nm * std::min(frame, seconds * Hz - frame) / half;
+    }
+};
+constexpr LoadWindow pi_windows[] = {
+    {"approach", 12, BrakeProfile::Off}, {"steady", 3, BrakeProfile::Off},
+    {"pulse", 2, BrakeProfile::Step}, {"release", 3, BrakeProfile::Off}, {"triangle", 4, BrakeProfile::Triangle},
+    {"load-settle", 12, BrakeProfile::Step}, {"loaded-steady", 3, BrakeProfile::Step}
+};
+constexpr double pi_speeds[] = {.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6};
+
+struct Range {
+    double low = std::numeric_limits<double>::infinity(), high = -std::numeric_limits<double>::infinity();
+    void add(double v) {
+        low = std::min(low, v);
+        high = std::max(high, v);
+    }
+    double span() const { return high - low; }
+};
+
+struct PiWindowMetrics {
+    Range load, wheel_rps, id, iq, torque_nm, rotor_id_iq;
+    double torque_mean = 0, torque_squared_deviations = 0, iq_error_squared = 0;
+    unsigned frames = 0, saturated = 0, at_rail = 0;
+
+    void sample(const BldcController& motor, const Wheel& wheel, double brake, const MotorControlParams& tuning) {
+        const auto dq = motor.measuredFilteredCurrents();
+        const double q = numberCast<float>(dq.q);
+        const double request = numberCast<float>(motor.io().in.target_current);
+        load.add(brake);
+        wheel_rps.add(wheel.n);
+        id.add(numberCast<float>(dq.d));
+        iq.add(q);
+        const double torque = kt * wheel.iq;
+        torque_nm.add(torque);
+        rotor_id_iq.add(wheel.id * wheel.iq);
+        ++frames;
+        const double delta = torque - torque_mean;
+        torque_mean += delta / frames;
+        torque_squared_deviations += delta * (torque - torque_mean);
+        iq_error_squared += (request - q) * (request - q);
+        saturated += motor.io().out.electrical.current_pi_saturation != 0;
+        at_rail += request >= tuning.max_current || request <= tuning.min_current;
+    }
+
+    void write(FILE* trace, const MotorControlParams& tuning, double kg, double target,
+               const LoadWindow& window, double phase_peak) const {
+        const auto& gains = tuning.foc_current_regulator;
+        const double max_error = std::max(std::abs(wheel_rps.low - target), std::abs(wheel_rps.high - target));
+        std::fprintf(trace, "%.9g,%.9g,%.9g,%.9g,%g,%g,%s,%u,%.9g,%.9g,%.9g,%.9g,"
+                     "%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u\n",
+                     gains.d.kp, gains.d.ki, gains.q.kp, gains.q.ki, kg, target, window.name, frames,
+                     load.low, load.high, 60 * wheel_rps.span(), 60 * max_error, id.span(), iq.span(),
+                     torque_mean, torque_nm.span(), std::sqrt(torque_squared_deviations / frames), rotor_id_iq.span(),
+                     std::sqrt(iq_error_squared / frames), phase_peak, saturated, at_rail);
+    }
+};
+
+void run(double kg, const MotorControlParams& tuning, Scene scene, double initial, FILE* trace,
+         double peak_load_nm = extra_nm) {
     tick = 0;
     Drive io;
     Wheel wheel(kg, initial);
@@ -164,18 +236,21 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
     unsigned divider = systick / slow - 1;
     const unsigned pre = scene == From3 || scene == From5 || scene == HoldPulse ? 140 * Hz : 0;
     const unsigned length = scene == Sweep ? 100 : 20;
+    const bool study = scene == CurrentPi;
+    unsigned plateau = 0, window = 0, frame = 0;
+    PiWindowMetrics stats;
     double last_target = -1;
     const bool check_curve = scene == Sweep && tuning.schedule_speed_pi;
     bool saw_high_speed = false;
-    for (; tick < pre + length * Hz; ++tick) {
+    for (; study ? plateau < std::size(pi_speeds) : tick < pre + length * Hz; ++tick) {
         constexpr double plateaus[] = {.5, 1, 2, 3, 4, 5, 6, 7, 8, 9};
-        const double target = scene == Sweep                 ? plateaus[tick / (10 * Hz)]
+        const double target = study                          ? pi_speeds[plateau]
+                              : scene == Sweep               ? plateaus[tick / (10 * Hz)]
                               : tick < pre && scene == From3 ? 3.
                               : tick < pre && scene == From5 ? 5.
                                                              : 4.;
-        const double load =
-            (scene == Pulse || scene == HoldPulse) && tick >= pre + 10 * Hz && tick < pre + 12 * Hz ? extra_nm
-                                                                                                    : 0.;
+        const bool pulse = (scene == Pulse || scene == HoldPulse) && tick >= pre + 10 * Hz && tick < pre + 12 * Hz;
+        const double load = study ? pi_windows[window].brake(frame, peak_load_nm) : (pulse ? extra_nm : 0.);
         if (target != last_target) {
             motor.setTargetSpeed(float(target));
             last_target = target;
@@ -188,7 +263,7 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
                 motor.updateSpeedPi();
             const float request = numberCast<float>(state.in.target_current);
             need(request >= BLDC_MIN_CURRENT && request <= drive_limit_a, "current-command rail");
-            if (trace && tick >= pre && tick % (Hz / 500) == 0) {
+            if (!study && trace && tick >= pre && tick % (Hz / 500) == 0) {
                 float kp{}, ki{};
                 motor.getSpeedPiGains(kp, ki);
                 const float feedback = numberCast<float>(state.in.velocity_feedback_rps);
@@ -223,11 +298,64 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
         need(motor.pwmInterruptHandler() && io.enabled && motor.getEffectiveDriveMode() == DriveMode::FORWARD,
              "unexpected park");
         need(std::isfinite(wheel.n) && std::abs(wheel.n) <= BLDC_MAX_SPEED, "unbounded wheel");
+        if (study) {
+            stats.sample(motor, wheel, load, tuning);
+            if (++frame == pi_windows[window].seconds * Hz) {
+                stats.write(trace, tuning, kg, target, pi_windows[window], io.peak_phase_a);
+                frame = 0;
+                stats = {};
+                io.peak_phase_a = 0;
+                if (++window == std::size(pi_windows)) {
+                    window = 0;
+                    ++plateau;
+                }
+            }
+        }
     }
     if (check_curve) need(saw_high_speed, "filtered wheel feedback did not reach the high-speed test range");
     motor.setDriveMode(DriveMode::NEUTRAL);
     need(!io.enabled && state.in.target_current == ActiveNumericProfile::Current{},
          "park did not clear torque");
+}
+
+double nonnegative(const char* text) {
+    char* end;
+    const double v = std::strtod(text, &end);
+    need(end != text && *end == '\0' && v >= 0 && v <= std::numeric_limits<float>::max(),
+         "expected a finite nonnegative model parameter");
+    return v;
+}
+
+int currentPiStudy(int argc, char** argv) {
+    if (argc != 2 && argc != 3 && argc != 7) return 2;
+    const double load = argc > 2 ? nonnegative(argv[2]) : extra_nm;
+    auto tuning = params();
+    const auto compare = [&] {
+        for (double kg : {0., 80.}) run(kg, tuning, CurrentPi, .13, stdout, load);
+    };
+    std::puts("d_kp,d_ki,q_kp,q_ki,kg,target_rps,window,frames,load_min_Nm,load_max_Nm,"
+              "wheel_pp_rpm,wheel_max_error_rpm,filtered_id_pp_A,filtered_iq_pp_A,"
+              "torque_mean_Nm,torque_pp_Nm,torque_ac_rms_Nm,rotor_id_iq_pp_A2,"
+              "iq_tracking_rms_A,phase_peak_A,voltage_saturated_frames,current_rail_frames");
+    if (argc == 7) {
+        tuning.foc_current_regulator = {{float(nonnegative(argv[3])), float(nonnegative(argv[4]))},
+                                        {float(nonnegative(argv[5])), float(nonnegative(argv[6]))}};
+        compare();
+    } else {
+        const auto base = tuning.foc_current_regulator;
+        constexpr struct { float d_kp, d_ki, q_kp, q_ki; } scales[] = {
+            {1, 1, 1, 1}, {1, 1, .5, .5}, {1, 1, 2, 2}, {1, 1, 4, 4}, {1, 1, 8, 8},
+            {1, 1, 16, 16}, {1, 1, 32, 32}, {1, 1, 64, 64}, {1, 1, 4, 1}, {1, 1, 1, 4},
+            {.5, .5, 8, 8}, {2, 2, 8, 8}, {.5, .5, 32, 32}, {2, 2, 32, 32},
+            {2, 1, 32, 32}, {1, 2, 32, 32}
+        };
+        for (auto scale : scales) {
+            tuning.foc_current_regulator = {{base.d.kp * scale.d_kp, base.d.ki * scale.d_ki},
+                                            {base.q.kp * scale.q_kp, base.q.ki * scale.q_ki}};
+            compare();
+        }
+    }
+    return std::fflush(stdout) != 0;
 }
 } // namespace
 
@@ -238,6 +366,8 @@ extern "C" void disable_interrupts() {}
 extern "C" void enable_interrupts() {}
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--current-pi") == 0)
+        return currentPiStudy(argc, argv);
     if (argc != 2 && argc != 4)
         return 2;
     auto tuning = params();

@@ -28,7 +28,7 @@ FocAlgorithm::FocAlgorithm(PwmInterface& pwm) noexcept : pwm_interface_(pwm) {
 }
 
 bool FocAlgorithm::setParams(const FocParams& params) noexcept {
-    if (motor_config::current_loop.disable_decoupling && params.use_decoupling) return false;
+    if (motor_config::disable_foc_decoupling && params.use_decoupling) return false;
     Core::Params typed{};
     if (!tryNumber(params.max_modulation, typed.max_modulation) ||
         !tryNumber(params.max_duty_cycle, typed.max_duty_cycle) ||
@@ -50,20 +50,35 @@ bool FocAlgorithm::setParams(const FocParams& params) noexcept {
     return true;
 }
 
-bool FocAlgorithm::prepareCurrentPiGains(float kp, float ki, PreparedGains& out) noexcept {
-    Core::Gain p{}, i{};
-    Core::StepGain step{};
-    if (!tryNumber(kp, p) || !tryNumber(ki, i) ||
-        !tryNumber(numberCast<float>(i) / ActiveTiming::CURRENT_HZ, step)) return false;
-    out = {p, i, divideByInteger<Core::StepGain>(i, ActiveTiming::CURRENT_HZ)};
+FocAlgorithm::CurrentPiTuning FocAlgorithm::sharedCurrentPiTuning(float kp, float ki) noexcept {
+    constexpr auto d = motor_config::foc_d_current_pi, q = motor_config::foc_q_current_pi;
+    const float q_kp = d.kp != 0 ? kp * (q.kp / d.kp) : q.kp;
+    const float q_ki = d.ki != 0 ? ki * (q.ki / d.ki) : q.ki;
+    return {{kp, ki}, {q_kp, q_ki}};
+}
+
+bool FocAlgorithm::prepareCurrentPiGains(const CurrentPiTuning& tuning, PreparedGains& out) noexcept {
+    const auto prepare = [](const FocPiGains& pi, Core::AxisGains& axis) {
+        if (!tryNumber(pi.kp, axis.kp) || !tryNumber(pi.ki, axis.ki) ||
+            !tryNumber(numberCast<float>(axis.ki) / ActiveTiming::CURRENT_HZ, axis.ki_step)) return false;
+        axis.ki_step = divideByInteger<Core::StepGain>(axis.ki, ActiveTiming::CURRENT_HZ);
+        return true;
+    };
+    PreparedGains prepared;
+    if (!prepare(tuning.d, prepared.d) || !prepare(tuning.q, prepared.q)) return false;
+    out = prepared;
+    return true;
+}
+
+bool FocAlgorithm::setCurrentPiGains(const CurrentPiTuning& tuning) noexcept {
+    PreparedGains gains;
+    if (!prepareCurrentPiGains(tuning, gains)) return false;
+    applyCurrentPiGains(gains);
     return true;
 }
 
 bool FocAlgorithm::setCurrentPiGains(float kp, float ki) noexcept {
-    PreparedGains gains;
-    if (!prepareCurrentPiGains(kp, ki, gains)) return false;
-    applyCurrentPiGains(gains);
-    return true;
+    return setCurrentPiGains(sharedCurrentPiTuning(kp, ki));
 }
 
 void FocAlgorithm::getCurrentPiGains(float& kp, float& ki) const noexcept {

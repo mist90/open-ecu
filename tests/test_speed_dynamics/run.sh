@@ -12,10 +12,12 @@ case "${NUMERIC_PROFILE:-float}" in
     fixed) numeric=-DECU_FIXED_NUMERIC;;
     *) echo "NUMERIC_PROFILE must be float or fixed" >&2; exit 2;;
 esac
-case "$#" in
-    0|1|3) ;;
-    *) echo "Usage: $0 [trace.csv [Kp Ki]]" >&2; exit 2;;
-esac
+usage() { echo "Usage: $0 [trace.csv [Kp Ki]] | --current-pi [peak-load-Nm [d_kp d_ki q_kp q_ki]]" >&2; exit 2; }
+if [ "${1:-}" = --current-pi ]; then
+    case $# in 1|2|6) ;; *) usage ;; esac
+else
+    case $# in 0|1|3) ;; *) usage ;; esac
+fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/speed-dynamics.XXXXXX")
 trap 'rm -rf "$tmp"' 0
 trap 'exit 1' HUP INT TERM
@@ -26,6 +28,10 @@ export LC_ALL=C
     -I"$here/../../$port/Core/Inc" -I"$lib/include" "$here/main.cpp" "$lib/src/bldc_controller.cpp" \
     "$lib/src/foc_algorithm.cpp" "$lib/src/six_step_algorithm.cpp" "$lib/src/motor_pll.cpp" \
     "$lib/src/hall_monitor.cpp" -o "$tmp/sim"
+if [ "${1:-}" = --current-pi ]; then
+    "$tmp/sim" "$@"
+    exit
+fi
 trace=${1:-$tmp/trace.csv}
 if [ "$#" -gt 0 ]; then shift; fi
 "$tmp/sim" "$trace" "$@"

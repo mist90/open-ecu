@@ -13,7 +13,7 @@ DYNAMICS_PORT=STM32G431 NUMERIC_PROFILE=fixed tests/test_speed_dynamics/run.sh /
 `SPEED_PI_HZ=100` for the slower PI comparison. The default run exercises the production
 MOTOR_1 gain schedule and exits nonzero on a failed response budget. An optional path keeps
 the 2 ms trace, including `effective_kp` and `effective_ki` for the latest speed measurement.
-Trailing `Kp Ki` arguments select constant gains for an exploratory run that reports metrics.
+Trailing `Kp Ki` arguments select constant **speed** gains for an exploratory run that reports metrics.
 
 ## What is simulated
 
@@ -61,8 +61,32 @@ window. A missing crossing is left empty in the CSV.
 The runner prints every scenario summary and reports each missed budget on stderr
 before returning a nonzero status.
 
-With Hall PLL gains 100/5000 and the 27.5/12 → 11/3 speed-PI schedule,
-the simulated free wheel passes the 0.5 RPS plateau on both STM32 profiles.
-The final 3 s span **0.43 RPM** peak-to-peak in float and **0.46 RPM** in fixed
-point; maximum errors are **0.23** and **0.25 RPM**, respectively.
-All four port/numeric combinations meet the listed response budgets.
+## Constant current-PI comparison
+
+```sh
+tests/test_speed_dynamics/run.sh --current-pi > /tmp/current-pi.csv
+# One case: peak brake torque (N·m), d Kp/Ki, q Kp/Ki. Zero peak disables the added load.
+tests/test_speed_dynamics/run.sh --current-pi 1.11024 .549775 516.792 .008590234375 8.074875
+```
+
+The default sweep compares 16 fixed d/q tunings, including the configured pair. Each starts from
+the same wheel position, once unloaded and once with 80 kg of reflected inertia. At each speed
+(0.5–4 RPS in 0.5 RPS steps, then 5 and 6 RPS), the 3 s steady windows follow 12 s without and
+with the added brake. Separate rows cover the 2 s brake pulse, 3 s release and 4 s triangular
+load (zero → peak → zero). No current ripple or ADC noise is injected.
+
+Each row counts every 20 kHz current-loop tick in its window. `pp` is max−min for physical wheel
+speed, filtered feedback `Id/Iq`, or electromagnetic torque. `phase_peak_A` is the maximum absolute
+plant phase current before ADC quantization. `iq_tracking_rms_A` compares filtered `Iq` with its
+request. The last two columns count ticks at voltage saturation and at a nominal current-command rail.
+
+Torque uses the plant's mean phase currents per PWM period and its **true rotor angle**:
+`T = 1.5 p ψ Iq_rotor` before friction and load. `torque_ac_rms_Nm` is RMS about the window mean;
+the pulse, release and triangle include commanded load response. The plant has one scalar inductance.
+Separate `Ld/Lq` would also contribute `1.5 p (Ld−Lq) Id_rotor Iq_rotor`; `rotor_id_iq_pp_A2`
+reports the span of that current product.
+
+With the configured q pair, the last 3 s of the free-wheel 0.5 RPS sweep span **0.59 RPM** in float
+and **0.56 RPM** in fixed point (the earlier speed-weighted current PIs gave 0.43 and 0.46 RPM).
+The added load is a different test: on the float F410 fixture at 1.5 RPS with the light wheel and
+a constant 1.11 N·m brake, the final 3 s still span **162.5 RPM**.

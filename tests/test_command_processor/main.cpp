@@ -82,8 +82,9 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
     check(params.speed_pi.integral_max == positive_limit, "rolling I headroom cannot exceed the drive rail");
     using FocGain = ActiveNumericProfile::Gain;
     check(foc_kp == numberCast<float>(constant<FocGain>(0.549775f)) &&
-          foc_ki == numberCast<float>(constant<FocGain>(516.792f)),
-          "scooter boots with FOC gains qualified with first-order dq filtering");
+          foc_ki == numberCast<float>(constant<FocGain>(516.792f)) &&
+          params.foc_current_regulator.q.kp == 0.008590234375f && params.foc_current_regulator.q.ki == 8.074875f,
+          "scooter boots with independent filtered d/q PI gains");
     check(std::fabs(current_kp - 0.183260f) < 0.0001f && std::fabs(current_ki - 172.264f) < 0.002f,
           "scooter six-step PI still follows the model and the test board's 24 V bus");
 #else
@@ -94,7 +95,9 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
     check(!params.schedule_speed_pi && std::fabs(speed_kp - 0.025f) < 0.00001f &&
           std::fabs(speed_ki - 0.025f) < 0.00001f,
           "JK42 boots with the damped speed PI");
-    check(std::fabs(foc_kp - 5.340708f) < 0.0001f && std::fabs(foc_ki - 5026.548f) < 0.002f,
+    check(std::fabs(foc_kp - 5.340708f) < 0.0001f && std::fabs(foc_ki - 5026.548f) < 0.002f &&
+          params.foc_current_regulator.q.kp == params.foc_current_regulator.d.kp &&
+          params.foc_current_regulator.q.ki == params.foc_current_regulator.d.ki,
           "JK42 model produces the hardware-qualified FOC gains without AT commands");
     check(std::fabs(current_kp - 0.15f) < 0.0001f && std::fabs(current_ki - 200.0f) < 0.002f,
           "JK42 FOC model does not replace the independently tuned six-step PI");

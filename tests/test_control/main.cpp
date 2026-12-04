@@ -543,6 +543,12 @@ static void testCommands() {
         std::snprintf(text, sizeof(text), "AT+%s?", prefix);
         check(console.command(text) == response, "rejected command does not change gains");
     }
+    const auto& foc_tuning = controller.getParams().foc_current_regulator;
+#ifdef MOTOR_1
+    check(foc_tuning.q.kp == .25f / 64 && foc_tuning.q.ki == 2.5f / 64, "FPID preserves the scooter q:d ratios");
+#else
+    check(foc_tuning.q.kp == .25f && foc_tuning.q.ki == 2.5f, "FPID tunes both JK42 axes equally");
+#endif
     controller.setSpeedPi(0.75f, 3.0f);
     for (const char* command : {"AT+EMODE?", "AT+EMODE=0", "AT+EMODE=1", "AT+DUT?", "AT+DUT=0.5"})
         check(console.command(command) == "ERROR\r\n", "retired electrical commands are rejected");
@@ -564,10 +570,13 @@ static void testCommands() {
     const auto pll_before = console.command("AT+PLLID?");
     check(console.command("AT+PLLID=100,200000") == "ERROR\r\n", "PLL gain overflow is rejected");
     check(console.command("AT+PLLID?") == pll_before, "rejected PLL gains are transactional");
-    auto bad = makeParams();
-    bad.foc_current_regulator.ki = 40000.0f;
-    BldcController invalid_foc(pwm, hall, bad);
-    check(!invalid_foc.initialize(), "unrepresentable FOC boot configuration prevents initialization");
+    for (bool q_axis : {false, true}) {
+        auto bad = makeParams();
+        auto& axis = q_axis ? bad.foc_current_regulator.q : bad.foc_current_regulator.d;
+        axis.ki = 40000.0f;
+        BldcController invalid_foc(pwm, hall, bad);
+        check(!invalid_foc.initialize(), "unrepresentable FOC boot configuration prevents initialization");
+    }
 #endif
 }
 
@@ -872,7 +881,7 @@ static void testCurrentTick() {
             auto params = makeParams();
             params.algorithm = algorithm;
             params.pi_current_regulator.kp = .1f;
-            params.foc_current_regulator.kp = 1;
+            params.foc_current_regulator = FocAlgorithm::sharedCurrentPiTuning(1, 0);
             BldcController motor(pwm, hall, params, &adc);
             check(motor.initialize(), "ADC owner fixture initializes");
             motor.start();
@@ -999,7 +1008,7 @@ static void testNativePath() {
     Adc adc;
     auto params = makeParams();
     params.max_voltage = 24.0f;
-    params.foc_current_regulator.kp = 16; // Nontrivial modulation even with the scooter's 1/16 standstill weight.
+    params.foc_current_regulator = {{16, 0}, {1, 0}};
     BldcController controller(pwm, hall, params, &adc);
     check(controller.initialize(), "native controller initializes");
     controller.start();
@@ -1350,7 +1359,7 @@ static void testParking() {
     static_assert(int(DriveMode::FORWARD) == 0 && int(DriveMode::REVERSE) == 1 &&
                   int(DriveMode::NEUTRAL) == 2 && int(DriveMode::PARKING) == 3);
     auto params = makeParams();
-    params.foc_current_regulator.kp = 1;
+    params.foc_current_regulator = FocAlgorithm::sharedCurrentPiTuning(1, 0);
     BrakeFixture rig(params);
     auto& drive = rig.drive;
     const auto& io = drive.io();
@@ -1842,7 +1851,7 @@ static void testControllerReconstruction() {
     Hall hall;
     Adc adc;
     auto params = makeParams();
-    params.foc_current_regulator.kp = 1;
+    params.foc_current_regulator = FocAlgorithm::sharedCurrentPiTuning(1, 0);
     BldcController controller(pwm, hall, params, &adc);
     check(controller.initialize(), "reconstruction controller initializes");
     controller.start();

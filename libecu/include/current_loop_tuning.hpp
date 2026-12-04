@@ -37,6 +37,11 @@
 
 namespace libecu {
 
+/** @brief Continuous Kp (V/A) and Ki (V/(A·s)) for one current axis. */
+struct FocPiGains {
+    float kp{}, ki{};
+};
+
 /**
  * @brief Electrical model of one driven phase pair
  */

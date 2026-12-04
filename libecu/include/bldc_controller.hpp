@@ -118,7 +118,7 @@ struct MotorControlParams {
      * pi_current_regulator: that one outputs duty and sees two phases in
      * series, this one outputs volts and sees one. Use tuneFocCurrentPi().
      */
-    PiParameters foc_current_regulator;
+    FocAlgorithm::CurrentPiTuning foc_current_regulator;
     bool shape_velocity_error = false; ///< Apply the motor's transient-error calibration in velocity mode.
     bool schedule_speed_pi = false; ///< Use the motor's speed-dependent gains until an explicit setSpeedPi().
     float max_brake_current = 0.0f; ///< Independent braking rating in A; 0 uses max_current.
@@ -271,13 +271,13 @@ public:
     }
 
     /**
-     * @brief Set the FOC d/q current regulator gains
+     * @brief Set the FOC d-axis gains and retain the calibrated q:d ratios.
      * @param kp Proportional gain (V/A)
      * @param ki Integral gain (V/A/s)
      */
     bool setFocCurrentPi(float kp, float ki) noexcept;
 
-    /// @brief Get the FOC d/q current regulator gains
+    /// @brief Get the d-axis gains reported by the two-value AT query.
     void getFocCurrentPi(float& kp, float& ki) const noexcept;
 
     /**

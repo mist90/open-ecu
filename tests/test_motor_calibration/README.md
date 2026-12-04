@@ -4,23 +4,15 @@ Run `bash tests/test_motor_calibration/run.sh` from `open-ecu`. The test drives
 the real `FocAlgorithm::updateNative` at 16 kHz with known phase currents,
 independently signed Hall speeds, torque requests and both drive directions.
 It checks the d/q proportional voltage and the voltage retained by each
-integrator when the error vanishes across a change in gain. The `MOTOR_1`
+integrator when the error vanishes across a change in speed. The `MOTOR_1`
 fixture also checks that requesting d/q decoupling fails and leaves it off.
 The JK42 fixture enables decoupling and checks the sign and magnitude of the
 back-EMF voltage at zero current in both directions.
 
-| Absolute Hall speed (steps/s) | MOTOR_1 d-axis weight | MOTOR_1 q-axis weight |
-|---|---|---|
-| 0–60 | 1/16 | 1/16 |
-| 60–75 | linear to 1 | linear to 1 |
-| 75–360 | 1 | 1 |
-| 360–480 | 1 | linear to 1/16 |
-| ≥480 | 1 | 1/16 |
-
-The test runs float and fixed point for MOTOR_1 and JK42. JK42 and the
-standalone generic FOC have unity weights. The fixed-point probe also checks
-raw currents against a separately rounded oracle at single-LSB offsets,
-including negative ties and both limits of signed speed and current.
+The test runs float and fixed point for MOTOR_1 and JK42. Different proportional and
+integral gain ratios distinguish the two axes at rest and in both directions. An invalid
+q gain must preserve both axes' previous gains and integrators. The standalone generic
+FOC can also accept one common pair.
 
 Related regressions:
 

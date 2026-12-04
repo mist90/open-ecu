@@ -1,13 +1,11 @@
 /** @file main.cpp @brief Selected current calibration from Hall speed through the real d/q regulators. */
-#include "control_calibration.hpp"
 #include "foc_algorithm.hpp"
 #include "motor_config.hpp"
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <type_traits>
+#include <limits>
 
 namespace {
 using namespace libecu;
@@ -15,53 +13,12 @@ using P = ActiveNumericProfile;
 using Core = FocAlgorithm::Core;
 static_assert(ActiveTiming::CURRENT_HZ == 16000);
 
-// Physical oracle in Hall sectors/s. One Hall step is not a mechanical revolution.
-double weight(bool q_axis, double signed_speed) {
-#ifdef MOTOR_1
-    const double speed = std::abs(signed_speed);
-    constexpr double tail = 1.0 / 16.0;
-    if (speed < 75.0)
-        return tail + (1.0 - tail) * std::max(0.0, speed - 60.0) / 15.0;
-    if (q_axis && speed > 360.0)
-        return 1.0 - (1.0 - tail) * std::min(120.0, speed - 360.0) / 120.0;
-#else
-    (void)q_axis;
-    (void)signed_speed;
-#endif
-    return 1.0;
-}
-
 void near(double actual, double expected, double tolerance, const char* signal, double speed) {
     if (!(std::abs(actual - expected) <= tolerance)) {
         std::fprintf(stderr, "%s @ %.8g Hall steps/s: got %.10g, expected %.10g +/- %.3g\n",
                      signal, speed, actual, expected, tolerance);
         std::exit(1);
     }
-}
-
-// The real weights are dyadic even between knots. A binary64 product has
-// room for all 32 current bits and all fractional bits of either ramp.
-void checkRawWeights(int32_t velocity) {
-    using F = FixedProfile;
-    const double speed = double(velocity) / F::PllSpeed::SCALE;
-    const auto v = F::PllSpeed::fromRaw(velocity);
-    for (int32_t raw : {INT32_MIN, INT32_MIN + 1, -16000001, -24, -9, -8, -7, -1, 0, 1,
-                        7, 8, 9, 24, 16000001, INT32_MAX - 1, INT32_MAX}) {
-        const auto e = F::Current::fromRaw(raw);
-        const auto d = weightedCurrentError<F, motor_config::current_loop, false>(e, v);
-        const auto q = weightedCurrentError<F, motor_config::current_loop, true>(e, v);
-        near(d.raw(), std::llround(raw * weight(false, speed)), 0, "raw d error", speed);
-        near(q.raw(), std::llround(raw * weight(true, speed)), 0, "raw q error", speed);
-    }
-}
-
-void rawCurve() {
-    for (int step = -490; step <= 490; ++step) {
-        const auto speed = number<FixedProfile::PllSpeed>(step).raw();
-        for (int delta : {-1, 0, 1, 27}) checkRawWeights(speed + delta);
-    }
-    checkRawWeights(INT32_MIN);
-    checkRawWeights(INT32_MAX);
 }
 
 struct Pwm final : PwmInterface {
@@ -98,13 +55,13 @@ void activeFoc() {
     options.use_decoupling = false;
     if (!foc.setParams(options)) std::exit(1);
 #endif
-    // At 16 kHz, Ki=125 integrates one weighted error in exactly 128 frames.
-    if (!foc.setAngleOffsetRad(0) || !foc.setCurrentPiGains(1, 125)) {
+    // At 16 kHz, 128 frames integrate one d error and two q errors.
+    if (!foc.setAngleOffsetRad(0) || !foc.setCurrentPiGains({{2, 125}, {.5f, 250}})) {
         std::fputs("FOC fixture setup failed\n", stderr);
         std::exit(1);
     }
     constexpr double v_lsb = 1.0 / 4096.0; // Fixed voltage request is Q12.
-    for (float s : {0.f, 20.f, 60.f, 67.5f, 75.f, 180.f, 360.f, 420.f, 480.f, 800.f}) {
+    for (float s : {0.f, 20.f, 60.f, 67.5f, 75.f, 180.f, 360.f, 420.f, 480.f, 800.f, 1860.f, 1920.f}) {
         for (int direction : {-1, 1}) for (int sign : {-1, 1}) {
             for (DriveMode mode : {DriveMode::FORWARD, DriveMode::REVERSE}) {
                 const float speed = direction * s;
@@ -122,25 +79,23 @@ void activeFoc() {
                 near(numberCast<float>(out.i_d), -sign, 1e-6, "measured Id", speed);
                 near(numberCast<float>(out.i_q), iq, 1e-6, "measured Iq", speed);
                 const double target_q = (mode == DriveMode::REVERSE ? -2 : 2) * sign;
-                const double d = weight(false, speed) * sign;
-                const double q = weight(true, speed) * (target_q - iq);
-                near(numberCast<float>(out.v_d), d, v_lsb, "d proportional voltage", speed);
-                near(numberCast<float>(out.v_q), q, v_lsb, "q proportional voltage", speed);
+                const double error_q = target_q - iq;
+                near(numberCast<float>(out.v_d), 2 * sign, v_lsb, "d proportional voltage", speed);
+                near(numberCast<float>(out.v_q), .5 * error_q, v_lsb, "q proportional voltage", speed);
                 for (unsigned k = 1; k < 128; ++k) foc.updateNative(in);
-                // Cross into a different band with zero d/q error: accumulated
-                // volts survive the handoff without a rescale or reset.
+                // A speed change at zero error must preserve both integrators.
                 in.i_u = in.i_v = in.target_current = {};
                 in.speed_steps_s = number<P::PllSpeed>(s < 75 ? 200 : 0);
                 const auto held = foc.updateNative(in);
-                near(numberCast<float>(held.v_d), d, v_lsb, "stored d voltage", speed);
-                near(numberCast<float>(held.v_q), q, v_lsb, "stored q voltage", speed);
+                near(numberCast<float>(held.v_d), sign, v_lsb, "stored d voltage", speed);
+                near(numberCast<float>(held.v_q), 2 * error_q, v_lsb, "stored q voltage", speed);
             }
         }
     }
 }
 
 void genericFoc() {
-    // Standalone users get the identity curve even in a scooter executable.
+    // Standalone two-gain tuning applies the same PI to both axes.
     using Generic = FocControlCore<P, 16000>;
     Generic foc;
     Generic::Params p{};
@@ -158,11 +113,46 @@ void genericFoc() {
         near(numberCast<float>(out.v_q), 1, 0, "generic q voltage", speed);
     }
 }
+
+void rejectPartialTuning() {
+    Pwm pwm;
+    FocAlgorithm foc(pwm);
+    if (!foc.setAngleOffsetRad(0) || !foc.setCurrentPiGains({{1, 125}, {2, 250}})) std::exit(1);
+    Core::Input in{};
+    in.drive_mode = DriveMode::FORWARD;
+    in.bus_voltage = number<P::Voltage>(40);
+    in.i_u = number<P::Current>(1);
+    in.i_v = -in.i_u;
+    in.target_current = number<P::Current>(2);
+    const auto first = foc.updateNative(in);
+    if (foc.setCurrentPiGains({{7, 125}, {2, std::numeric_limits<float>::infinity()}})) std::exit(1);
+    const auto next = foc.updateNative(in);
+    constexpr double lsb = 1.0 / 4096;
+    near(numberCast<float>(next.v_d), 1.0 + 1.0 / 128, lsb, "rejected q tuning preserves d gain and integral", 0);
+    near(numberCast<float>(next.v_q), (2.0 + 1.0 / 64) * (2.0 - numberCast<float>(first.i_q)), lsb,
+         "rejected q tuning preserves q gain and integral", 0);
+}
+
+void largeQGain() {
+    Pwm pwm;
+    FocAlgorithm foc(pwm);
+    if (!foc.setCurrentPiGains({{1, 0}, {512, 0}})) std::exit(1);
+    Core::Input in{};
+    in.drive_mode = DriveMode::FORWARD;
+    in.bus_voltage = number<P::Voltage>(40);
+    in.target_current = number<P::Current>(1536);
+    const auto out = foc.updateNative(in);
+    if (out.saturation != 1 || out.v_q <= Core::Voltage{}) {
+        std::fputs("large q proportional request must clip positive when d gain fits the narrow path\n", stderr);
+        std::exit(1);
+    }
+}
 } // namespace
 
 int main() {
-    if constexpr (std::is_same_v<P, FixedProfile>) rawCurve();
     activeFoc();
     genericFoc();
-    std::puts("PASS: selected d/q error curves, signed FOC voltage and integral handoff, generic unity");
+    rejectPartialTuning();
+    largeQGain();
+    std::puts("PASS: independent d/q PI gains, signed voltage and integral handoff, transactional retuning");
 }

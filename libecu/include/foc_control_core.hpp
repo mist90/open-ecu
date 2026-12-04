@@ -8,7 +8,6 @@
 #include "profile_math.hpp"
 #include "polygon_voltage_limit.hpp"
 #include "control_optimization.hpp"
-#include "control_calibration.hpp"
 #include "current_feedback_filter.hpp"
 #include "loop_profile.hpp"
 #include <atomic>
@@ -31,7 +30,7 @@ struct FocParamsT {
 };
 
 /** @brief Pure, allocation-free electrical FOC loop with profile-owned math. */
-template<class Profile, uint32_t FrequencyHz, const CurrentLoopCalibration& Calibration = unweighted_current_loop>
+template<class Profile, uint32_t FrequencyHz, bool DisableDecoupling = false>
 class FocControlCore {
     static_assert(FrequencyHz > 0, "FOC requires a positive sample frequency");
 public:
@@ -45,6 +44,7 @@ public:
     using Gain = typename Profile::Gain;
     using Integral = typename Profile::Accumulator;
     using StepGain = typename Profile::FocStepGain;
+    struct AxisGains { Gain kp{}, ki{}; StepGain ki_step{}; };
     using Math = typename Profile::Math;
     using Transforms = FocTransforms<Profile>;
     using VoltageLimiter = PolygonVoltageLimit<Profile>;
@@ -104,14 +104,18 @@ public:
         setCurrentPiGains(kp, ki, divideByInteger<StepGain>(ki, FrequencyHz));
     }
     void setCurrentPiGains(Gain kp, Gain ki, StepGain step) noexcept {
-        kp_ = kp;
-        if constexpr (std::is_same<Profile, FixedProfile>::value)
-            narrow_gain_ = uint32_t(kp.raw()) + (1u << 23) < (1u << 24);
-        ki_ = ki;
-        ki_step_ = step;
+        const AxisGains common{kp, ki, step};
+        setCurrentPiGains({common, common});
+    }
+    void setCurrentPiGains(const DqVectorT<AxisGains>& gains) noexcept {
+        gains_ = gains;
+        if constexpr (std::is_same<Profile, FixedProfile>::value) {
+            const auto narrow = [](Gain kp) { return uint32_t(kp.raw()) + (1u << 23) < (1u << 24); };
+            narrow_gain_ = narrow(gains.d.kp) && narrow(gains.q.kp);
+        }
         integral_d_ = integral_q_ = Integral{};
     }
-    void getCurrentPiGains(Gain& kp, Gain& ki) const noexcept { kp = kp_; ki = ki_; }
+    void getCurrentPiGains(Gain& kp, Gain& ki) const noexcept { kp = gains_.d.kp; ki = gains_.d.ki; }
     void setAngleOffset(Angle angle) noexcept {
         params_.angle_offset_rad = angle;
         filter_d_.reset();
@@ -222,12 +226,11 @@ private:
         if (zero_current_idle_) integral_d_ = integral_q_ = Integral{};
         recordLoopStage(LoopStage::FocFilter);
         const Current target_q = reverse ? -in.target_current : in.target_current;
-        const Current error_d = weightedCurrentError<Profile, Calibration, false>(params_.id_target - feedback_d,
-                                                                                 speed_steps_s);
-        Request requested_d = piRequest(error_d, integral_d_);
-        const Current error_q = weightedCurrentError<Profile, Calibration, true>(target_q - feedback_q, speed_steps_s);
-        Request requested_q = piRequest(error_q, integral_q_);
-        if (!Calibration.disable_decoupling && params_.use_decoupling && !zero_current_idle_) {
+        const Current error_d = params_.id_target - feedback_d;
+        Request requested_d = piRequest(error_d, integral_d_, gains_.d.kp);
+        const Current error_q = target_q - feedback_q;
+        Request requested_q = piRequest(error_q, integral_q_, gains_.q.kp);
+        if (!DisableDecoupling && params_.use_decoupling && !zero_current_idle_) {
             const auto omega = multiplyTo<PllSpeed>(speed_steps_s, RAD_PER_STEP);
             const Gain omega_l = multiplyTo<Gain>(omega, params_.l_phase_h);
             requested_d -= multiplyTo<Request>(omega_l, dq.q);
@@ -246,9 +249,9 @@ private:
         const Integral bound = numberCast<Integral>(limit);
         // An unclipped axis is exactly the original Request promoted to Voltage;
         // its back-calculation error is zero even if the other axis clipped.
-        const auto integrate = [&](Integral state, Current error, Voltage voltage, Request requested,
-                                   bool clipped) __attribute__((always_inline)) {
-            addIntegral(state, multiplyTo<Integral>(ki_step_, error));
+        const auto integrate = [&](Integral state, StepGain ki_step, Current error, Voltage voltage,
+                                   Request requested, bool clipped) __attribute__((always_inline)) {
+            addIntegral(state, multiplyTo<Integral>(ki_step, error));
             if (clipped && params_.anti_windup_kb > Unit{})
                 addIntegral(state, backCalculation(voltage, requested));
             if constexpr (std::is_same<Profile, FixedProfile>::value) {
@@ -257,8 +260,8 @@ private:
                 return numericClamp(state, -bound, bound);
             }
         };
-        integral_d_ = integrate(integral_d_, error_d, v_d, requested_d, applied.d_limited);
-        integral_q_ = integrate(integral_q_, error_q, v_q, requested_q, applied.q_limited);
+        integral_d_ = integrate(integral_d_, gains_.d.ki_step, error_d, v_d, requested_d, applied.d_limited);
+        integral_q_ = integrate(integral_q_, gains_.q.ki_step, error_q, v_q, requested_q, applied.q_limited);
 
         recordLoopStage(LoopStage::FocIntegral);
         const auto duty = Transforms::limitedDuties({v_d, v_q}, rotation, limit, modulation_bus_,
@@ -284,7 +287,7 @@ private:
         return multiplyTo<Voltage>(modulation_, base);
     }
 
-    Request piRequest(Current error, Integral integral) const noexcept {
+    Request piRequest(Current error, Integral integral, Gain kp) const noexcept {
         const Request state = integralRequest(integral);
         if constexpr (std::is_same<Profile, FixedProfile>::value) {
             // A full-scale Current and |kp.raw|<=2^23 give |P.raw|<=2^30;
@@ -292,9 +295,9 @@ private:
             constexpr unsigned shift = Gain::FRACTION_BITS + Current::FRACTION_BITS - Request::FRACTION_BITS;
             static_assert(shift == 24 && Voltage::FRACTION_BITS - Request::FRACTION_BITS == 6);
             if (narrow_gain_) return Request::fromRaw(state.raw() +
-                fixed_detail::boundedRoundedProduct<shift>(kp_.raw(), error.raw()));
+                fixed_detail::boundedRoundedProduct<shift>(kp.raw(), error.raw()));
         }
-        return multiplyTo<Request>(kp_, error) + state;
+        return multiplyTo<Request>(kp, error) + state;
     }
     Integral backCalculation(Voltage applied, Request requested) const noexcept {
         const auto error = numberCast<Request>(applied) - requested;
@@ -333,8 +336,7 @@ private:
 
     Params params_{};
     Duty modulation_ = VoltageLimiter::modulationCeiling(number<Duty>(95, 100), false);
-    Gain kp_{}, ki_{};
-    StepGain ki_step_{};
+    DqVectorT<AxisGains> gains_{};
     Integral integral_d_{}, integral_q_{};
     CurrentFeedbackFilter<Profile> filter_d_, filter_q_;
     Voltage cached_bus_{};

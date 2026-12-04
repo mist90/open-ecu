@@ -42,12 +42,7 @@ inline constexpr SpeedPiPoint<> speed_pi_curve[] = {
 #define LIBECU_HALL_PERIOD_SPEED 1
 #endif
 
-// Hall sectors/s (120 per mechanical revolution here). Both axes recover full
-// PI authority after the low-speed ramp; only Iq fades again at high speed.
-inline constexpr ErrorWeightRamp low_speed_weight{60, 75, 1.0f / 16};
-inline constexpr CurrentLoopCalibration current_loop{
-    {low_speed_weight, {}}, {low_speed_weight, {360, 480, 1.0f / 16}}, true
-};
+inline constexpr bool disable_foc_decoupling = true;
 // The integral earns 16 A/(rev/s) above 7.5 RPM, within the configured current limit.
 inline constexpr RollingIntegralLimit rolling_integral{12.0f, 0.125f, 16.0f};
 inline constexpr float speed_integral_max_a = BLDC_MAX_CURRENT;
@@ -85,8 +80,8 @@ inline constexpr float velocity_error_alpha = 1.f/80; // 100 Hz service, ~0.8 s.
 // 500 Hz ships because it never regresses; raise it if mean accuracy matters
 // more than worst-case excursion.
 #define BLDC_ILOOP_BW_HZ        500.0f
-// Measured drive's d/q gains (125-Hz model tuning with filtered feedback).
-inline constexpr PiParameters foc_current_pi{0.549775f, 516.792f};
+inline constexpr FocPiGains foc_d_current_pi{0.549775f, 516.792f};
+inline constexpr FocPiGains foc_q_current_pi{0.008590234375f, 8.074875f};
 #else
 // JK42BLS01, FOC qualified unloaded on STM32G431 at 20 V.
 #define BLDC_NUM_POLES 8
@@ -97,7 +92,7 @@ inline constexpr PiParameters foc_current_pi{0.549775f, 516.792f};
 #define BLDC_MAX_TEMPERATURE 100.0f
 #define BLDC_INVERTION true
 inline constexpr SpeedPiPoint<> speed_pi_curve[] = {{0.025f, 0.025f, 0.0f}};
-inline constexpr CurrentLoopCalibration current_loop{};
+inline constexpr bool disable_foc_decoupling = false;
 inline constexpr RollingIntegralLimit rolling_integral{};
 inline constexpr float speed_integral_max_a = 12.0f;
 inline constexpr float soft_start_rps2 = BLDC_MAX_ACCELERATION;
@@ -124,8 +119,11 @@ inline constexpr float velocity_error_band_rps = 0.f, velocity_fast_weight = 1.f
 #define BLDC_R_PHASE_OHM        1.6f
 #define BLDC_L_PHASE_H          0.0017f
 #define BLDC_ILOOP_BW_HZ        500.0f
-inline constexpr PiParameters foc_current_pi =
-    tuneFocCurrentPi({BLDC_L_PHASE_H, BLDC_R_PHASE_OHM, 0, BLDC_ILOOP_BW_HZ});
+inline constexpr FocPiGains foc_d_current_pi = [] {
+    constexpr auto pi = tuneFocCurrentPi({BLDC_L_PHASE_H, BLDC_R_PHASE_OHM, 0, BLDC_ILOOP_BW_HZ});
+    return FocPiGains{pi.kp, pi.ki};
+}();
+inline constexpr FocPiGains foc_q_current_pi = foc_d_current_pi;
 #endif
 
 inline constexpr bool schedule_speed_pi = std::size(speed_pi_curve) > 1;

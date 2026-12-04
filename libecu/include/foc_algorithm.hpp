@@ -169,7 +169,9 @@ struct FocParams {
  */
 class FocAlgorithm final : public MotorAlgorithm {
 public:
-    using Core = FocControlCore<ActiveNumericProfile, ActiveTiming::CURRENT_HZ, motor_config::current_loop>;
+    using Core = FocControlCore<ActiveNumericProfile, ActiveTiming::CURRENT_HZ, motor_config::disable_foc_decoupling>;
+    using CurrentPiTuning = DqVectorT<FocPiGains>;
+    using PreparedGains = DqVectorT<Core::AxisGains>;
     auto measuredFilteredCurrents() const noexcept { return core_.measuredFilteredCurrents(); }
     void observePhaseCurrents(const MotorElectricalOutput& e) noexcept {
         core_.observePhaseCurrents(e.i_u, e.i_v, e.i_w, e.angle_e_rad);
@@ -202,27 +204,17 @@ public:
     /// @brief Get the current configuration
     const FocParams& getParams() const noexcept { return params_; }
 
-    /**
-     * @brief Set the d/q current regulator gains
-     *
-     * Both current PIs share one set of gains, for a motor with Ld == Lq.
-     * The output of these regulators is in **volts**, not duty, so
-     * the gains are not interchangeable with the six-step current PI: see
-     * tuneFocCurrentPi() in current_loop_tuning.hpp.
-     *
-     * @param kp Proportional gain (V/A)
-     * @param ki Integral gain (V/A/s)
-     */
+    /// @brief Independent d and q gains in V/A and V/(A·s); publish both or neither.
+    bool setCurrentPiGains(const CurrentPiTuning& tuning) noexcept;
+    /// @brief Two-value tuning sets the d pair and retains the motor's calibrated q:d gain ratios.
     bool setCurrentPiGains(float kp, float ki) noexcept;
-    struct PreparedGains { Core::Gain kp, ki; Core::StepGain step; };
+    static CurrentPiTuning sharedCurrentPiTuning(float kp, float ki) noexcept;
     /** @brief Validate and convert outside the critical section; publish with the integrator reset. */
-    static bool prepareCurrentPiGains(float kp, float ki, PreparedGains& out) noexcept;
-    void applyCurrentPiGains(const PreparedGains& gains) noexcept {
-        core_.setCurrentPiGains(gains.kp, gains.ki, gains.step);
-    }
+    static bool prepareCurrentPiGains(const CurrentPiTuning& tuning, PreparedGains& out) noexcept;
+    void applyCurrentPiGains(const PreparedGains& gains) noexcept { core_.setCurrentPiGains(gains); }
     void getNativeCurrentPiGains(Core::Gain& kp, Core::Gain& ki) const noexcept { core_.getCurrentPiGains(kp, ki); }
 
-    /// @brief Get the d/q current regulator gains
+    /// @brief Get the d-axis gains for the two-value tuning interface.
     void getCurrentPiGains(float& kp, float& ki) const noexcept;
 
     /// @brief Set the electrical angle offset (radians)

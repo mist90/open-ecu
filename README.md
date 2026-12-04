@@ -94,8 +94,8 @@ See [Software and control algorithms](docs/software.md) for FOC and six-step
 current regulation, Hall/PLL feedback, filtering and voltage limiting.
 
 - **FOC** with Hall sensor position feedback; [modes, feedback and timing](docs/FOC_HANDOFF.md)
-- **Calibrated d/q current PIs** for the scooter motor: speed-dependent error
-  weights and a separate [speed-PI integral limit](docs/software.md#motor_1-defaults)
+- **Calibrated d/q current PIs** for the scooter motor: independent `Kp` and `Ki`
+  for each axis and a separate [speed-PI integral limit](docs/software.md#motor_1-defaults)
 - **One current tick per PWM period**: acquisition, control and PWM application
   use the controller's native I/O in place;
   [STM32 interrupt paths and optional IRQ-state hooks](docs/CURRENT_FRAME.md)
@@ -252,7 +252,7 @@ Run the complete host test suite from `open-ecu/`:
 Individual host regressions:
 - `tests/test_speed_dynamics/run.sh` — closed-loop PMSM speed steps and external brake pulses
 - `tests/test_hall_period_speed/run.sh` — Hall timing, missed edges, reversals and stale data
-- `tests/test_motor_calibration/run.sh` — current-error curves and FOC response for both motors
+- `tests/test_motor_calibration/run.sh` — independent d/q PI responses across speeds for both motors
 - `tests/test_pi_interface/run.sh` — gain tables, integral limits and float/fixed PI arithmetic
 - `tests/test_speed_pi_rate/run.sh` — matched 100/500-Hz speed PI with 100-Hz feedback
 - `tests/test_motor_alignment/run.sh` — both motors, both directions, PLL and discrete commutation

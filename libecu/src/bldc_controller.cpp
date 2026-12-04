@@ -104,7 +104,7 @@ LIBECU_SLOW_PATH BldcController::BldcController(
         limits_.max_speed >= Speed{} &&
 #endif
         foc_.setParams(foc_params) &&
-        foc_.setCurrentPiGains(params_.foc_current_regulator.kp, params_.foc_current_regulator.ki);
+        foc_.setCurrentPiGains(params_.foc_current_regulator);
     acceleration_step_ = divideByInteger<Accumulator>(acceleration, ActiveTiming::SPEED_HZ);
     acceleration_enabled_ = acceleration > Speed{};
 #if LIBECU_ENABLE_OPEN_LOOP
@@ -557,13 +557,13 @@ DriveAlgorithm BldcController::getAlgorithm() const noexcept
 
 bool BldcController::setFocCurrentPi(float kp, float ki) noexcept
 {
+    const auto tuning = FocAlgorithm::sharedCurrentPiTuning(kp, ki);
     FocAlgorithm::PreparedGains gains;
-    if (!FocAlgorithm::prepareCurrentPiGains(kp, ki, gains)) return false;
+    if (!FocAlgorithm::prepareCurrentPiGains(tuning, gains)) return false;
     __asm__ volatile("" : : "m"(gains) : "memory");
     CriticalSection cs;
     foc_.applyCurrentPiGains(gains);
-    params_.foc_current_regulator.kp = kp;
-    params_.foc_current_regulator.ki = ki;
+    params_.foc_current_regulator = tuning;
     return true;
 }
 

@@ -324,8 +324,10 @@ braking always use FOC with physical rotor feedback, even if six-step is selecte
 
 ### FOC Current PI Parameters (AT+FPID)
 
-Set or read the FOC d/q current regulator gains. Both axes share one set of
-gains, which is correct for a motor with Ld == Lq.
+The query reports the d-axis `kp,ki`. Setting this pair also scales the q gains
+using the motor calibration's respective q:d ratios (both 1/64 for MOTOR_1;
+both 1 for JK42). If a calibrated d gain is zero, the corresponding q gain
+stays at its calibrated value. A rejected command leaves both loops unchanged.
 
 | | |
 |---|---|
@@ -338,7 +340,7 @@ gains, which is correct for a motor with Ld == Lq.
 > (kp in V/A, ki in V/(A·s)) and see one phase; the six-step regulator outputs
 > **duty** and sees two phases in series. For MOTOR_1 at 31.3 V the six-step
 > gains are ≈0.141 / 132 (500-Hz design input). The [motor calibration](../libecu/include/motor_config.hpp)
-> sets FOC to 0.549775 / 516.792; the two pairs are not interchangeable.
+> sets the FOC d pair to 0.549775 / 516.792 and q to 0.008590234375 / 8.074875.
 
 Derivation: placing the PI zero on the plant pole (`Ti = L/R`) gives
 `kp = L·ω_c` and `ki = R·ω_c`. See `tuneFocCurrentPi()` in

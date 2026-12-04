@@ -29,7 +29,7 @@ velocity and torque still use Hall/PLL tracking and no field generator is built.
 bus voltage, requested and actual dead time, positive drive-current and duty/modulation limits, the
 low-side-clamped PWM choice and `current_feedback_filter_hz` for the current
 sensing front end. Motor poles, electrical model and PI tuning
-belong in `motor_config.hpp`, together with the current-error curves and rolling
+belong in `motor_config.hpp`, together with the per-axis FOC PI gains and rolling
 integral ceiling. The maximum positive current command is the lower of the motor
 limit and `BoardInfo::max_drive_current_a`. The port independently enforces its
 measured-current limits. For example, the
@@ -472,7 +472,7 @@ info_.current_feedback_filter_hz = ihm08::CURRENT_FEEDBACK_FILTER_HZ;
 
 The default board cutoff is zero (off). F410/IHM08M1 selects 2 kHz and G431
 selects bypass. The cutoff follows the board even if the motor changes.
-MOTOR_1's separate motor configuration selects FPID=0.549775/516.792.
+`MOTOR_1` selects its [d/q gain pairs](software.md#ordinary-dq-pi-strategy) separately.
 See [current-feedback filtering](software.md#current-feedback-filtering) for
 the 2026-11-11 comparison, including the quieter sound, slower current steps
 and increased lower-frequency ripple. Motor PI gains are independent of this
