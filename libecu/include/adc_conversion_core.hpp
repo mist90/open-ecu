@@ -11,15 +11,12 @@ namespace libecu {
 template<class Profile>
 struct AdcCalibrationT {
     typename Profile::ShuntResistance shunt{};
-    typename Profile::Gain opamp_gain = number<typename Profile::Gain>(16);
+    typename Profile::Gain opamp_gain{};
     typename Profile::Voltage reference{};
-    uint8_t resolution_bits = 12;
+    uint8_t resolution_bits{};
     uint16_t injected_sum = 1; // Fixed raw current/Vbus scale, not this frame's acquisition count.
-    uint32_t divider_up_ohms = 169000;
-    uint32_t divider_down_ohms = 18000;
-    uint32_t ntc_pulldown_ohms = 4700;
-    uint32_t ntc_r25_ohms = 10000;
-    uint32_t ntc_beta_k = 3435;
+    uint32_t divider_up_ohms{}, divider_down_ohms{};
+    uint32_t ntc_pulldown_ohms{}, ntc_r25_ohms{}, ntc_beta_k{};
 };
 
 /** @brief ADC physical-value conversion; hardware supplies raw integer samples. */
@@ -104,6 +101,7 @@ public:
         return multiplyTo<Voltage>(number<Count>(raw), voltage_scale_);
     }
     Duty throttle(uint32_t raw) const noexcept {
+        if (!adc_max_) return {};
         if (raw > adc_max_) raw = adc_max_;
         return number<Duty>(raw, adc_max_);
     }
@@ -130,8 +128,8 @@ private:
                     value.raw() != std::numeric_limits<typename T::StorageType>::min();
     }
     Calibration calibration_{};
-    uint32_t adc_max_ = 4095;
-    uint32_t injected_max_ = 4095;
+    uint32_t adc_max_{};
+    uint32_t injected_max_{};
     Count offsets_[3]{};
     Scale current_scale_{};
     Scale voltage_scale_{};

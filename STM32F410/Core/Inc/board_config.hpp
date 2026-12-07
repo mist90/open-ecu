@@ -14,6 +14,7 @@ constexpr uint32_t HALL_FILTER = 0x0F;
 constexpr float NOMINAL_BUS_VOLTAGE = 31.3f;
 constexpr float MIN_BUS_VOLTAGE = 10.0f;
 constexpr float MAX_BUS_VOLTAGE = 42.0f;
+constexpr float MAX_DRIVE_CURRENT_A = 20.0f;
 // DPWMMIN: the two lower duties never exceed sqrt(3)/2 * 0.95 = 0.82273.
 // Their low-side windows are >=8.86 us at 20 kHz; reconstruct the highest-duty phase.
 constexpr float MAX_DUTY = 0.95f;

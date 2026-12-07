@@ -9,6 +9,7 @@
 #define LIBECU_SPEED_PI_HZ 1000
 #endif
 namespace libecu {
+inline constexpr float throttle_deadband = 0.01f;
 // HAL_IncTick and the regular ADC/DMA service share the 1 ms HAL SysTick.
 using ActiveTiming = ControlTiming<20000, 100, LIBECU_SPEED_PI_HZ, 1000>;
 #ifdef ECU_FIXED_NUMERIC

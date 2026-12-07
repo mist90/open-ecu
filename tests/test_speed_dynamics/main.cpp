@@ -1,7 +1,6 @@
 /** @file main.cpp @brief Host speed and load steps with the STM32 control clocks and a simulated MOTOR_1.
  */
 #include "bldc_controller.hpp"
-#include "board.hpp"
 #include "motor_config.hpp"
 #include "../../STM32F410/Core/Inc/board_config.hpp"
 #include <algorithm>
@@ -24,14 +23,14 @@ constexpr double kt = 1.5 * (BLDC_NUM_POLES / 2) * flux, extra_nm = 3 * kt;
 constexpr unsigned pwm_period = ihm08::TIMER_CLOCK_HZ / (2 * Hz);
 constexpr float max_duty = .90f; // Exercise a 10% low-side window on every phase.
 static_assert(ihm08::TIMER_CLOCK_HZ % (2 * Hz) == 0 && max_duty <= ihm08::MAX_DUTY);
-constexpr float drive_limit_a = std::min(BLDC_MAX_CURRENT, BoardInfo{}.max_drive_current_a);
+constexpr float drive_limit_a = std::min(BLDC_MAX_CURRENT, ihm08::MAX_DRIVE_CURRENT_A);
 constexpr double phase_limit_a = 25; // Same independent phase budget as the public F410 port.
 constexpr unsigned adc_bits = 12, adc_max = (1u << adc_bits) - 1, adc_zero = (adc_max + 1) / 2;
 constexpr float zero_v = ihm08::ADC_REFERENCE * adc_zero / adc_max;
 constexpr CurrentSensorCalibration sensor{ihm08::SHUNT_OHMS, ihm08::CURRENT_GAIN, ihm08::ADC_REFERENCE,
                                           adc_bits, zero_v, zero_v, zero_v};
 constexpr VoltageSensorParameters bus_divider{ihm08::BUS_R_UP, ihm08::BUS_R_DOWN};
-constexpr TemperatureSensorParameters ntc{};
+constexpr TemperatureSensorParameters ntc{4700.0f, 10000.0f, 3435.0f};
 constexpr double amps_per_count = double(sensor.adc_reference_voltage) /
                                   (adc_max * double(sensor.shunt_resistance_ohms) * sensor.opamp_gain);
 constexpr unsigned bus_code = unsigned(.5 + double(ihm08::NOMINAL_BUS_VOLTAGE) / sensor.adc_reference_voltage *
@@ -314,7 +313,7 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
             io.sector = uint8_t((next % 6 + 6) % 6);
             motor.hallEdgeInterruptHandler();
         }
-        need(motor.pwmInterruptHandler() && io.enabled && motor.getEffectiveDriveMode() == DriveMode::FORWARD,
+        need(motor.pwmInterruptHandler() && io.enabled && motor.getDriveMode() == DriveMode::FORWARD,
              "unexpected park");
         need(std::isfinite(wheel.n) && std::abs(wheel.n) <= BLDC_MAX_SPEED, "unbounded wheel");
         if (hall_load) {
@@ -339,10 +338,7 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
             }
         }
     }
-    const bool calibrated = tuning.speed_pi.kp == motor_config::speed_pi_kp &&
-                            tuning.speed_pi.ki == motor_config::speed_pi_ki;
-    if (scene == Sweep && calibrated)
-        need(saw_high_speed, "filtered wheel feedback did not reach the high-speed test range");
+    if (scene == Sweep) need(saw_high_speed, "filtered wheel feedback did not reach the high-speed test range");
     motor.setDriveMode(DriveMode::NEUTRAL);
     need(!io.enabled && state.in.target_current == ActiveNumericProfile::Current{},
          "park did not clear torque");
@@ -408,19 +404,8 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--current-pi") == 0)
         return currentPiStudy(argc, argv);
     const bool only_step_down = argc == 4 && std::strcmp(argv[1], "--step-down") == 0;
-    if (argc != 2 && argc != 4)
-        return 2;
-    auto tuning = params();
-    if (argc == 4 && !only_step_down) {
-        const auto gain = [](const char* s) {
-            char* end = nullptr;
-            const float g = std::strtof(s, &end);
-            need(end != s && *end == '\0' && std::isfinite(g) && g > 0, "invalid PI gain");
-            return g;
-        };
-        tuning.speed_pi.kp = gain(argv[2]);
-        tuning.speed_pi.ki = gain(argv[3]);
-    }
+    if (argc != 2 && !only_step_down) return 2;
+    const auto tuning = params();
     const float step_rate = only_step_down ? float(nonnegative(argv[2])) : tuning.deceleration_rate;
     FILE* trace = std::fopen(only_step_down ? argv[3] : argv[1], "w");
     if (!trace)

@@ -16,6 +16,14 @@
 
 namespace libecu::motor_config {
 
+inline constexpr unsigned pi_stop_millisteps_s = 100;
+inline constexpr float target_speed_alpha = 0.0f, measured_speed_alpha = 0.5f, measured_current_alpha = 0.005f;
+inline constexpr uint8_t commutation_blanking_cycles = 6;
+inline constexpr float speed_integral_min_a = -4.0f, speed_anti_windup = 2.0f;
+inline constexpr float six_step_anti_windup = 5.0f, foc_anti_windup = 1.0f;
+inline constexpr uint32_t hall_decay_us = 500000, hall_illegal_hold_us = 300;
+inline constexpr unsigned hall_erratic_percent = 35, hall_min_edges = 10;
+
 // The target selects the machine. Each machine has one calibration.
 // Hall PLL gains are continuous-time: Kp [1/s], Ki [1/s²]. The PLL applies the PWM period.
 #ifdef MOTOR_1

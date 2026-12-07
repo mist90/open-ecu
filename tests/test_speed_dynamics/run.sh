@@ -13,7 +13,7 @@ case "${NUMERIC_PROFILE:-float}" in
     *) echo "NUMERIC_PROFILE must be float or fixed" >&2; exit 2;;
 esac
 usage() {
-    echo "Usage: $0 [trace.csv [Kp Ki]] | --hall-load | --step-down RPS/s [trace.csv]" >&2
+    echo "Usage: $0 [trace.csv] | --hall-load | --step-down RPS/s [trace.csv]" >&2
     echo "       $0 --current-pi [peak-load-Nm [d_kp d_ki q_kp q_ki]]" >&2
     exit 2
 }
@@ -23,8 +23,8 @@ elif [ "${1:-}" = --hall-load ]; then
     [ "$#" -eq 1 ] || usage
 elif [ "${1:-}" = --step-down ]; then
     case $# in 2|3) ;; *) usage ;; esac
-else
-    case $# in 0|1|3) ;; *) usage ;; esac
+elif [ "$#" -gt 1 ]; then
+    usage
 fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/speed-dynamics.XXXXXX")
 trap 'rm -rf "$tmp"' 0
@@ -45,11 +45,6 @@ if [ "${1:-}" = --step-down ]; then
     "$tmp/sim" --step-down "$2" "$trace"
 else
     trace=${1:-$tmp/trace.csv}
-    if [ "$#" -gt 0 ]; then shift; fi
-    "$tmp/sim" "$trace" "$@"
-    if [ "$#" -gt 0 ]; then
-        python3 "$here/metrics.py" "$trace"
-        exit
-    fi
+    "$tmp/sim" "$trace"
 fi
 python3 -E "$here/metrics.py" "$trace" --check  # Keep assertions active even with PYTHONOPTIMIZE set.

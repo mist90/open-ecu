@@ -30,9 +30,10 @@ int main() {
     auto check = [&](bool ok, const char* text) {
         if (!ok) { ++failures; std::printf("FAIL: %s\n", text); }
     };
-    check(plain.initialize(calibration, divider), "normal scale initializes");
+    const libecu::TemperatureSensorParameters ntc{4700.0f, 10000.0f, 3435.0f};
+    check(plain.initialize(calibration, divider, ntc), "normal scale initializes");
     calibration.injected_sample_sum = 2;
-    check(summed.initialize(calibration, divider), "summed scale initializes");
+    check(summed.initialize(calibration, divider, ntc), "summed scale initializes");
     check(plain.calibrateZeroOffset() && summed.calibrateZeroOffset(), "zero calibration works at both scales");
     for (auto phase : {libecu::PwmChannel::PHASE_U, libecu::PwmChannel::PHASE_V, libecu::PwmChannel::PHASE_W}) {
         check(std::fabs(plain.readPhaseCurrent(phase)) < 0.0001f, "normal calibrated zero");
@@ -85,6 +86,8 @@ int main() {
     check(!summed.initialize(calibration, divider), "zero sample sum is rejected");
     calibration = {0.010f, 57.0f / 11.0f, 3.3f, 12};
     check(plain.initialize(calibration, {169000.0f, 9310.0f}), "fractional IHM08M1 gain initializes");
+    check(plain.readTemperature() == libecu::TEMPERATURE_INVALID_C,
+          "a port without NTC calibration does not inherit another board's thermistor curve");
     check(plain.calibrateZeroOffset(), "IHM08M1 offset calibration");
     // Independent circuit calculation: 1 + 4.7k/1k, attenuated by 6.8k/(6.8k+680).
     const float expected = 100.0f * 3.3f / 4095.0f / (0.010f * 5.7f * 6800.0f / 7480.0f);

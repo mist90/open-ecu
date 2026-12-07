@@ -36,6 +36,7 @@ int main() {
     calibration.shunt = number<P::ShuntResistance>(36, 10000);
     calibration.opamp_gain = number<P::Gain>(49900, 19800);
     calibration.reference = number<P::Voltage>(5);
+    calibration.resolution_bits = 12;
     calibration.divider_up_ohms = 31809;
     calibration.divider_down_ohms = 1770;
     AdcConversionCore<P> converter;

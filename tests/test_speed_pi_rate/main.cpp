@@ -67,7 +67,7 @@ MotorControlParams parameters() {
 }
 
 // Host truth in double; no speed, angle, acceleration or ideal current is injected into libecu.
-// Inertia and bearing estimates from test_speed_loop; bench wheel circumference is 760 mm.
+// Inertia/bearing estimates from test_speed_loop; circumference from the WIND5 fixture.
 struct Plant {
     explicit Plant(double mass_kg)
         : inertia(0.00625 + mass_kg * RADIUS_M * RADIUS_M)
@@ -207,7 +207,7 @@ Metrics run(double mass_kg, FILE* trace) {
     }
     require(io.ntc_reads == SECONDS * SLOW_HZ, "temperature was not sampled exactly at 100 Hz");
     require(mid_ticks == SECONDS * (PI_HZ - SLOW_HZ), "wrong number of intermediate PI ticks");
-    require(motor.getHallFault() == HallFault::NONE && motor.getEffectiveDriveMode() == DriveMode::FORWARD,
+    require(motor.getHallFault() == HallFault::NONE && motor.getDriveMode() == DriveMode::FORWARD,
             "controller fault or unexpected park");
     require(m.t90 > m.t10 && m.t10 >= 0, "10-90% speed crossing missing");
     const double tail_mean = m.tail_sum / (TAIL_SECONDS * SLOW_HZ);

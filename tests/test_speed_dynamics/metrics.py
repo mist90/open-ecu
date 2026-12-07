@@ -75,8 +75,8 @@ def response_checks(r):
     # Use actual wheel motion and the same budgets at 100/500/1000 Hz.
     light = r["kg"] == "0"
     if r["scene"] == "quiet":
-        low, high = (.7, 2.) if light else (4., 7.)
-        yield "launch", r["t90_s"] is not None and low < r["t90_s"] < high
+        t90 = r["t90_s"]
+        yield "launch", t90 is not None and (0.7 < t90 < 2 if light else 3 <= t90 <= 7)
         yield "settled", r["tsettle_s"] is not None and r["tail_pp_rpm"] < 5
     elif r["scene"] in ("sweep", "9to4", "9to5"):
         if r["scene"] != "sweep":

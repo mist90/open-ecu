@@ -19,6 +19,13 @@ extern "C" void configure_cores() {
     AdcCalibrationT<P> calibration;
     calibration.reference = number<P::Voltage>(33, 10);
     calibration.shunt = number<P::ShuntResistance>(3, 1000);
+    calibration.opamp_gain = number<P::Gain>(16);
+    calibration.resolution_bits = 12;
+    calibration.divider_up_ohms = 169000;
+    calibration.divider_down_ohms = 18000;
+    calibration.ntc_pulldown_ohms = 4700;
+    calibration.ntc_r25_ohms = 10000;
+    calibration.ntc_beta_k = 3435;
     calibration.injected_sum = 2;
     adc.configure(calibration);
     adc.setZero(0, 500000, 100);

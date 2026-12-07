@@ -233,11 +233,9 @@ R181 are shown explicitly. It is a known schematic omission, not an
 alternative pinout.
 
 By default the AT console controls the drive. The `--throttle` build option
-enables the potentiometer as the speed demand and B1 as the service brake.
-Pressing B1 clears traction and requests Hall-tracked FOC braking. After
-releasing B1, return the pot to idle before opening it again. The manual
-build can spin the motor at power-up if the pot is open — use the stock AT
-build for first bring-up.
+enables the potentiometer as the speed demand and B1 as a brake (zero speed
+command with the bridge still enabled). That option can spin the motor at
+power-up if the pot is open — use the stock AT build for first bring-up.
 
 ### Hall
 
@@ -369,17 +367,17 @@ outputs. These settings are supplied by the board through `BoardInfo`.
 
 Vbus, NTC and potentiometer use a separate three-rank DMA regular sequence with
 144-cycle sampling. SysTick collects the previous complete scan and starts the
-next at 1 kHz; the injected group preempts it. Readers return coherent cached
-values without waiting. Launch-time freshness is bounded at 2500 µs, and a
-missing DMA completion faults at the next tick. The HAL tick stays at 1 ms.
+next at1 kHz; the injected group preempts it. Readers return coherent cached
+values without waiting. Launch-time freshness is bounded at2500 µs, and a
+missing DMA completion faults at the next tick. The HAL tick stays at1 ms.
 See [the regular-acquisition contract](../STM32F410/ADC_REGULAR.md).
 
 `AT+SPD` specifies mechanical RPS for VELOCITY or the OPEN_LOOP field.
 TORQUE and OPEN_LOOP take the `AT+CUR` demand in amperes; in VELOCITY the
 speed PI supplies that demand. The open-loop field phase is a
-[DDS accumulator](../libecu/include/open_loop_phase.hpp) advanced on every
-current tick; the six-step sector is its rounded value with the usual
-commutation offset. Physical Hall tracking
+DDS accumulator advanced on every
+PWM tick (`libecu/include/open_loop_phase.hpp`); the six-step sector is its
+rounded value with the usual commutation offset. Physical Hall tracking
 and the speed/position telemetry keep reporting the real rotor in open
 loop; the virtual field never overwrites them.
 
@@ -436,7 +434,6 @@ while parked; collect/read after neutral. Validate DWT before interpreting cycle
 
 At the end of that 2026-11-08 trial, the verified fixed×2 image was left on the
 MCU, with neutral/zero demand and capture disabled, as requested.
-
 ## 5. Code, build and first bring-up
 
 * `STM32F410/Core/Src/board.cpp` — board factory, clocks, UART/DMA, ISR
@@ -490,10 +487,9 @@ powered from the Nucleo 3.3 V. The commands above are shown without
 transport framing: the UART expects `AT+...*CRC16\r\n`, encoded by
 `frame()` in `utility/ecu.py`.
 
-Leave the drive in NEUTRAL after every bench session:
+Leave the drive parked after every bench session:
 
 ```
 AT+SPD=0
-AT+CUR=0
 AT+DMODE=2
 ```

@@ -6,7 +6,10 @@ trap 'rm -rf "$dir"' EXIT
 flags=()
 motors=(jk42 scooter)
 config_dir=../../STM32G431/Core/Inc
-if [[ ${1:-float} == scooter-fixed ]]; then
+if [[ ${1:-float} == board-supply ]]; then
+    motors=(scooter)
+    flags=(-DLIBECU_BOARD_SUPPLY_PROTECTION=1)
+elif [[ ${1:-float} == scooter-fixed ]]; then
     # 16 kHz current, 100 Hz supervision and the port's independently selected PI clock.
     config_dir=../test_parameter_publication
     motors=(scooter)
@@ -16,7 +19,7 @@ elif [[ ${1:-float} == numeric-fixed ]]; then
 elif [[ ${1:-float} == fixed ]]; then
     flags=(-DECU_FIXED_PI)
 elif [[ ${1:-float} != float ]]; then
-    echo "Usage: $0 [float|fixed|numeric-fixed|scooter-fixed] [all|no-open-loop|no-six-step|closed-foc]" >&2
+    echo "Usage: $0 [float|fixed|numeric-fixed|scooter-fixed|board-supply] [all|no-open-loop|no-six-step|closed-foc]" >&2
     exit 1
 fi
 modes=${2:-all}

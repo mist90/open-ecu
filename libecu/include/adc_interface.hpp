@@ -32,9 +32,7 @@ struct VoltageSensorParameters { float r_up; float r_down; };
 
 /** @brief NTC from Vref to the signal, with a fixed pulldown to ground. */
 struct TemperatureSensorParameters {
-    float r_pulldown_ohms = 4700.0f;
-    float ntc_r25_ohms = 10000.0f;
-    float ntc_beta_k = 3435.0f;
+    float r_pulldown_ohms{}, ntc_r25_ohms{}, ntc_beta_k{};
 };
 
 /**

@@ -181,7 +181,8 @@ static void newDriver() {
     fail_dma_start = false;
     CurrentSensorCalibration calibration{0.01f, 5.0f, 3.3f, 12};
     calibration.injected_sample_sum = Stm32Adc::INJECTED_SAMPLE_SUM;
-    check(adc->initialize(calibration, {169000.0f, 18000.0f}), "physical conversion calibration initializes");
+    check(adc->initialize(calibration, {169000.0f, 18000.0f}, {4700.0f, 10000.0f, 3435.0f}),
+          "physical conversion calibration initializes");
     check(adc->initializeHardware(), "hardware setup arms DMA and injected converters");
 }
 

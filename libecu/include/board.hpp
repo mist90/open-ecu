@@ -44,14 +44,12 @@ struct BoardInfo {
     float    nominal_bus_voltage;   ///< Nominal DC link voltage (V), used for PI tuning
     uint16_t requested_dead_time_ns;///< Dead time asked of the PWM driver (ns)
     uint16_t actual_dead_time_ns;   ///< Dead time the hardware actually programmed (ns)
-    float    max_duty_cycle = 0.95f;///< Board sampling/bootstrap window limit
-    float    max_modulation = 0.95f;///< FOC voltage-vector limit compatible with that window
-    float    max_bus_voltage = 36.0f;///< DC link overvoltage cut-out (V)
+    float    max_duty_cycle{};      ///< Board sampling/bootstrap window limit
+    float    max_modulation{};      ///< FOC voltage-vector limit compatible with that window
+    float    max_bus_voltage{};     ///< DC link overvoltage cut-out (V)
     bool     low_side_clamped_pwm = false; ///< FOC zero vector uses only the low-side switches
     float    current_feedback_filter_hz = 0.0f; ///< First-order Id/Iq cutoff for this analog front end; 0 = off
-    float    max_drive_current_a = 20.0f; ///< Inverter's positive command limit, independent of its phase trip
-    float    max_brake_current_a = 0.0f; ///< Separate braking rating; 0 uses the motor/board drive limit
-    bool     suspend_on_invalid_hall = false; ///< Treat a single invalid sector as a traction stop
+    float    max_drive_current_a{}; ///< Inverter's positive command limit, independent of its phase trip
 };
 
 /**
@@ -144,11 +142,10 @@ public:
     virtual ActiveNumericProfile::Duty readNativeThrottle() noexcept {
         return numberCast<ActiveNumericProfile::Duty>(readThrottle(1.0f));
     }
-    /** @brief Read one qualified sample; return false when the input cannot confirm release. */
-    virtual bool readManualThrottle(ActiveNumericProfile::Duty& value) noexcept {
-        value = readNativeThrottle();
-        return true;
-    }
+#if defined(THROTTLE_BRAKE_CONTROL) && defined(LIBECU_BRAKE_PROFILE)
+    /** @brief Read one qualified physical throttle sample. Unavailable input is not a released handle. */
+    virtual bool readManualThrottle(ActiveNumericProfile::Duty& value) noexcept = 0;
+#endif
 
     /**
      * @brief Manual brake input, if the board has one

@@ -18,6 +18,13 @@ AdcCalibrationT<P> calibration(uint16_t samples) {
     AdcCalibrationT<P> c;
     c.reference = number<typename P::Voltage>(33, 10);
     c.shunt = number<typename P::ShuntResistance>(3, 1000);
+    c.opamp_gain = number<typename P::Gain>(16);
+    c.resolution_bits = 12;
+    c.divider_up_ohms = 169000;
+    c.divider_down_ohms = 18000;
+    c.ntc_pulldown_ohms = 4700;
+    c.ntc_r25_ohms = 10000;
+    c.ntc_beta_k = 3435;
     c.injected_sum = samples;
     return c;
 }

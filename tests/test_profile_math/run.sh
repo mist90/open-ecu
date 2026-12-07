@@ -2,7 +2,8 @@
 set -e
 cd "$(dirname "$0")"
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all \
-    -DLIBECU_TRACTION_RECIPROCAL=1 -DLIBECU_PWM_BUS_LOOKAHEAD=1 -I../../libecu/include -o test main.cpp
+    -DLIBECU_TRACTION_RECIPROCAL=1 -DLIBECU_PWM_BUS_LOOKAHEAD=1 \
+    -I../test_parameter_publication -I../../libecu/include -o test main.cpp
 ./test
 if command -v arm-none-eabi-g++ >/dev/null; then
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ecu-cores.XXXXXX")

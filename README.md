@@ -6,9 +6,9 @@ The firmware regulates motor current using FOC or six-step commutation. In
 velocity mode the speed PI supplies the current demand; in torque and open-loop
 modes the host supplies it in amperes. In FOC this demand is `Iq*`: the d/q
 current PIs request voltages, and SVPWM converts the limited voltages to three
-phase duties. See the [AT commands and telemetry](docs/AT_COMMANDS.md)
-and the [controller I/O contract](docs/CONTROL_IO.md) for the commands, sampled results
-and interrupt that owns each current tick.
+phase duties. See [AT commands and telemetry](docs/AT_COMMANDS.md).
+The [controller I/O contract](docs/CONTROL_IO.md) describes where commands,
+sampled results and Hall tracking live, and which interrupt owns each frame.
 
 ## Supported Platforms
 
@@ -103,8 +103,6 @@ current regulation, Hall/PLL feedback, filtering and voltage limiting.
   consistent anti-windup: [geometry and duty margins](docs/software.md#polygon-voltage-limiting)
 - **6-step trapezoidal control** with Hall sensor position feedback
 - **Closed-loop speed control** using PI algorithm
-- **Parking brake** on both STM32 ports: [`AT+DMODE=3`](docs/AT_COMMANDS.md#drive-mode-atdmode)
-  resists a push in either direction with Hall-tracked FOC and leaves the bridge off at rest.
 - **Modular architecture** allowing easy porting to other MCUs
 - **PWM-clocked open-loop field**: `AT+SPD` uses mechanical RPS in both directions;
   Hall speed/position telemetry remains physical feedback in open-loop mode
@@ -133,10 +131,9 @@ describes how the board's sampling clocks are used.
 ### Fault handling
 
 The controller parks the bridge on excessive bus voltage, overtemperature or
-a Hall fault during Hall-controlled drive. A board can also inhibit traction,
-request braking or forbid regeneration. Releasing a stop does not restore an
-old speed or current demand; see
-[requested and effective drive modes](docs/CONTROL_IO.md#requested-and-effective-drive-modes).
+a Hall fault during Hall-controlled drive. The stock STM32 configurations use
+FORWARD, REVERSE and NEUTRAL. A port can select an active brake profile or
+supervise its own power supply; see the [port boundary](docs/PORTING_GUIDE.md#1-port-boundary).
 The port owns acquisition freshness and bridge protection. For the F410's
 hardware break, raw-current trip, undervoltage
 threshold and latched fault bits, see the [board guide](docs/NUCLEO_F410RB_IHM08M1.md#hardware-overcurrent-protection).

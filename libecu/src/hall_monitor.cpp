@@ -6,8 +6,8 @@
 namespace libecu {
 
 // The float API's 0.35f rounds differently from exact 35/100 in Q30.
-HallMonitor::HallMonitor() noexcept : core_(constant<Core::Fraction>(0.35f)),
-    params_{500000, 0.0f, 1, 300, 0.35f, 10.0f, true} {}
+HallMonitor::HallMonitor() noexcept : core_(constant<Core::Fraction>(defaultParameters().erratic_fraction)),
+    params_(defaultParameters()) {}
 
 LIBECU_SLOW_PATH
 bool HallMonitor::prepareParameters(const HallMonitorParams& params, PreparedParameters& prepared) noexcept {

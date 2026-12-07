@@ -18,20 +18,6 @@
 
 namespace {
 
-#ifdef THROTTLE_BRAKE_CONTROL
-/**
- * @brief Closed-throttle dead-band, as a fraction of full scale
- *
- * Below this the throttle counts as released and requests zero torque. It has to
- * clear the potentiometer's own noise - a few LSB of a 12-bit conversion,
- * around 0.001 - without swallowing usable travel at the bottom of the sweep.
- * 1 % is a starting point, not a measurement: check it on the bench against
- * the real pot before relying on it, since a dead-band that is too small makes
- * the drive chatter between NEUTRAL and FORWARD at rest.
- */
-constexpr float THROTTLE_DEADBAND = 0.01f;
-#endif
-
 /**
  * @brief Assemble the motor control parameters
  *
@@ -46,26 +32,24 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     motor_params.max_duty_cycle = board_info.max_duty_cycle;
     motor_params.max_current = std::min(board_info.max_drive_current_a, BLDC_MAX_CURRENT);
     motor_params.min_current = BLDC_MIN_CURRENT;
-    motor_params.max_brake_current = std::min(board_info.max_brake_current_a, BLDC_MAX_CURRENT);
-    motor_params.suspend_on_invalid_hall = board_info.suspend_on_invalid_hall;
     motor_params.max_voltage = board_info.max_bus_voltage;
     motor_params.max_temperature_c = BLDC_MAX_TEMPERATURE;
     motor_params.max_speed_rps = BLDC_MAX_SPEED;
     motor_params.acceleration_rate = BLDC_MAX_ACCELERATION;  // RPS/s
     motor_params.deceleration_rate = BLDC_MAX_DECELERATION;
     motor_params.shape_velocity_error = libecu::motor_config::velocity_error_band_rps > 0;
-    motor_params.target_speed_lpf_alpha = 0.0f;  // LPF smoothing for noisy potentiometer input
-    motor_params.measured_speed_lpf_alpha = 0.5f; // LPF smoothing for noisy velocity measurement
-    motor_params.measured_current_lpf_alpha = 0.005f; // 10 ms at 20 kHz; telemetry only
+    motor_params.target_speed_lpf_alpha = libecu::motor_config::target_speed_alpha;
+    motor_params.measured_speed_lpf_alpha = libecu::motor_config::measured_speed_alpha;
+    motor_params.measured_current_lpf_alpha = libecu::motor_config::measured_current_alpha;
     // Demagnetisation blanking: the current reading settles to its noise floor
     // about nine PWM cycles after a commutation on this motor. Six covers the
     // bulk of the transient without holding the duty for much of a short sector.
-    motor_params.current_blanking_cycles = 6;
+    motor_params.current_blanking_cycles = libecu::motor_config::commutation_blanking_cycles;
     motor_params.speed_pi = {libecu::motor_config::speed_pi_kp, libecu::motor_config::speed_pi_ki};
     motor_params.speed_pi.integral_max = std::min(board_info.max_drive_current_a,
                                                  libecu::motor_config::speed_integral_max_a);
-    motor_params.speed_pi.integral_min = -4.0f;
-    motor_params.speed_pi.kb = 2.0f;
+    motor_params.speed_pi.integral_min = libecu::motor_config::speed_integral_min_a;
+    motor_params.speed_pi.kb = libecu::motor_config::speed_anti_windup;
 
 #if LIBECU_ENABLE_SIX_STEP
     // Current-loop PI from the electrical model: kp = 2*L*w_c/Vbus,
@@ -91,12 +75,12 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     motor_params.pi_current_regulator.max_output = 1.0f;
     motor_params.pi_current_regulator.integral_max = 1.0f;
     motor_params.pi_current_regulator.integral_min = 0.0f;
-    motor_params.pi_current_regulator.kb = 5.0f;
+    motor_params.pi_current_regulator.kb = libecu::motor_config::six_step_anti_windup;
 #endif
     motor_params.useInverseCommTable = BLDC_INVERTION;
 
     // ---- FOC ---------------------------------------------------------------
-    motor_params.algorithm = !LIBECU_ENABLE_SIX_STEP || BLDC_START_WITH_FOC
+    motor_params.algorithm = BLDC_START_WITH_FOC
                            ? libecu::DriveAlgorithm::FOC : libecu::DriveAlgorithm::SIX_STEP;
 
     motor_params.foc.max_modulation = board_info.max_modulation;
@@ -113,7 +97,7 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     // ke is in V.s/rad_e, which is exactly the flux linkage the q-axis
     // feed-forward needs.
     motor_params.foc.flux_linkage_wb = BLDC_KE_V_S_PER_RAD_E;
-    motor_params.foc.anti_windup_kb = 1.0f;
+    motor_params.foc.anti_windup_kb = libecu::motor_config::foc_anti_windup;
     motor_params.foc.current_filter_order = board_info.current_feedback_filter_hz > 0.0f
         ? libecu::CurrentFilterOrder::FIRST_ORDER : libecu::CurrentFilterOrder::OFF;
     motor_params.foc.current_filter_cutoff_hz = board_info.current_feedback_filter_hz;
@@ -122,39 +106,6 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
                                           libecu::motor_config::foc_q_current_pi};
 
     return motor_params;
-}
-
-/**
- * @brief Hall health thresholds
- *
- * Sized from a measurement on this hardware (AT+HSTATUS with the detectors
- * disabled, swept 2-9 RPS):
- *
- *   speed    illegal/s   max standing time   step period
- *   6 RPS         0            0 us            1389 us
- *   8 RPS        44            0 us            1042 us
- *   9 RPS      3532           50 us             926 us
- *
- * Illegal codes are common on intact wiring here - Hall bounce, strongly
- * speed dependent - but always transient, because a bouncing line keeps
- * raising EXTI and the next reading is valid. A stuck line has nothing left
- * to raise an edge, so its illegal code stands for a whole step. Counting
- * cannot separate those (benign is 20x the fault rate); duration can.
- */
-libecu::HallMonitorParams makeHallMonitorParams() noexcept
-{
-    libecu::HallMonitorParams hall_params;
-    hall_params.decay_time_us          = 500000;
-    hall_params.invalid_threshold      = 0.0f;    // counting is useless here
-    hall_params.invalid_debounce       = 1;
-    hall_params.invalid_persist_time_us = 300; // 6x the benign max, 3x below the fault
-    // Fraction, not a count: the count scales with edge rate. A loaded run at
-    // 6 RPS / 2 A measured a healthy fraction of ~0.06 while an absolute
-    // threshold of 20 tripped on it (surplus 21 of 351 edges).
-    hall_params.erratic_fraction       = 0.35f;
-    hall_params.erratic_min_edges      = 10.0f;
-    hall_params.require_drive_active   = true;
-    return hall_params;
 }
 
 } // namespace
@@ -175,14 +126,14 @@ int main(void)
 #ifdef THROTTLE_BRAKE_CONTROL
     using NativeDuty = libecu::ActiveNumericProfile::Duty;
     using NativeSpeed = libecu::ActiveNumericProfile::Speed;
-    constexpr NativeDuty native_deadband = libecu::constant<NativeDuty>(THROTTLE_DEADBAND);
+    constexpr NativeDuty native_deadband = libecu::constant<NativeDuty>(libecu::throttle_deadband);
     const NativeSpeed native_max_speed = libecu::numberCast<NativeSpeed>(motor_params.max_speed_rps);
 #endif
 
     static libecu::BldcController motor_controller(
         board.pwm(), board.hall(), motor_params, board.adc());
 
-    if (!motor_controller.setHallMonitorParams(makeHallMonitorParams()) ||
+    if (!motor_controller.setHallMonitorParams(libecu::HallMonitor::defaultParameters()) ||
         !motor_controller.setPllGains(BLDC_PLL_KP, BLDC_PLL_KI)) {
         board.fail();
     }
@@ -191,15 +142,13 @@ int main(void)
         board.fail();
     }
 
-#ifdef THROTTLE_BRAKE_CONTROL
-    uint32_t manual_suspension = motor_controller.driveSuspension();
-    bool needs_idle = motor_controller.driveProtectionActive();
+#if defined(THROTTLE_BRAKE_CONTROL) && defined(LIBECU_BRAKE_PROFILE)
+    libecu::drive_brake::ManualThrottleGate gate{motor_controller.driveSuspension(),
+                                                  motor_controller.driveProtectionActive()};
     const auto update_manual = [&]() noexcept {
-        motor_controller.setManualBrake(board.brakeEngaged());
         const uint32_t sampled = motor_controller.driveSuspension();
         NativeDuty throttle{};
-        bool valid = board.readManualThrottle(throttle) &&
-                     throttle >= NativeDuty{} && throttle <= libecu::number_v<NativeDuty, 1>;
+        bool valid = board.readManualThrottle(throttle);
         const bool idle = throttle <= native_deadband;
         libecu::BldcController::PreparedTargetSpeed speed;
         if (valid && !idle) {
@@ -208,28 +157,31 @@ int main(void)
         }
 
         libecu::CriticalSection lock;
-        const uint32_t suspension = motor_controller.driveSuspension();
-        if (suspension != manual_suspension) needs_idle = true;
-        manual_suspension = suspension;
-        if (motor_controller.driveProtectionActive() || motor_controller.getDriveMode() == libecu::DriveMode::PARKING) {
-            needs_idle = true;
+        const auto suspension = motor_controller.driveSuspension();
+        const auto requested = motor_controller.getDriveMode();
+        const bool blocked = motor_controller.driveProtectionActive() || requested == libecu::DriveMode::PARKING;
+        const bool brake = !blocked && valid && board.brakeEngaged();
+        const bool accepted = gate.accept(sampled, suspension, valid && !blocked && !brake, idle);
+        if (blocked) return;
+        if (brake) {
+            if (!motor_controller.coastOnThrottleRelease(lock) &&
+                motor_controller.getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL) motor_controller.suspendDrive();
             return;
         }
-        if (!valid || sampled != suspension || (needs_idle && !idle)) {
-            needs_idle = true;
+        if (!accepted) {
             if (motor_controller.getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL) motor_controller.suspendDrive();
             return;
         }
-        needs_idle = false;
         if (idle && motor_controller.coastOnThrottleRelease(lock)) return;
-        motor_controller.setControlMode(libecu::ControlMode::CLOSED_LOOP_VELOCITY);
+        if (motor_controller.io().in.control_mode != libecu::ControlMode::CLOSED_LOOP_VELOCITY)
+            motor_controller.setControlMode(libecu::ControlMode::CLOSED_LOOP_VELOCITY);
         const auto wanted = idle ? libecu::DriveMode::NEUTRAL : libecu::DriveMode::FORWARD;
-        motor_controller.setDriveMode(wanted);
-        if (idle) manual_suspension = motor_controller.driveSuspension();
-        else motor_controller.commitNativeTargetSpeed(speed, lock);
+        if (requested != wanted || motor_controller.getEffectiveDriveMode() != wanted)
+            motor_controller.setDriveMode(wanted);
+        if (!idle) motor_controller.commitNativeTargetSpeed(speed, lock);
+        if (idle) gate.suspension = motor_controller.driveSuspension(); // A deliberate idle can itself gate off.
     };
 #endif
-
     libecu::CommandProcessor& console = board.createConsole(motor_controller);
 
     if (!board.startCurrentLoop(motor_controller, console)) {
@@ -246,8 +198,53 @@ int main(void)
     while (1) {
         // motor control loop
         if (board.takeControlTick()) {
-#ifdef THROTTLE_BRAKE_CONTROL
+#if defined(THROTTLE_BRAKE_CONTROL) && defined(LIBECU_BRAKE_PROFILE)
             update_manual();
+#elif defined(THROTTLE_BRAKE_CONTROL)
+            const libecu::ControlMode control_mode = motor_controller.io().in.control_mode;
+            // Reads the throttle sampled during the last control tick, not the
+            // hardware. The board port owns ADC scheduling, including any
+            // sharing with the NTC. See Board::readThrottle().
+            //
+            // Taken once per tick, normalised, and scaled below into the
+            // speed demand.
+            const NativeDuty throttle = board.readNativeThrottle();
+
+            // The throttle is a velocity demand, so the controller is held in
+            // closed-loop velocity for as long as this input owns the drive -
+            // including back out of any mode set by commands. setControlMode()
+            // ignores a no-op itself; reading only the mode avoids converting
+            // a full status snapshot or entering a critical section.
+            if (control_mode != libecu::ControlMode::CLOSED_LOOP_VELOCITY) {
+                motor_controller.setControlMode(libecu::ControlMode::CLOSED_LOOP_VELOCITY);
+            }
+
+            // A closed throttle parks the drive rather than holding a zero
+            // setpoint with the bridge live; anything past the dead-band
+            // engages it forward.
+            //
+            // Edge-triggered against the controller's own mode, because
+            // setDriveMode() is not idempotent: the non-NEUTRAL path runs
+            // algorithm().onEnter(), which under FOC re-arms all three phases
+            // at 50 % duty. Calling it every tick would keep resetting the
+            // loop it is supposed to be driving.
+            const libecu::DriveMode wanted = (throttle <= native_deadband)
+                                                 ? libecu::DriveMode::NEUTRAL
+                                                 : libecu::DriveMode::FORWARD;
+            if (motor_controller.getDriveMode() != wanted) {
+                motor_controller.setDriveMode(wanted);
+            }
+
+            if (wanted != libecu::DriveMode::NEUTRAL) {
+                if (board.brakeEngaged()) {
+                    motor_controller.brakeToZeroSpeed();
+                } else {
+                    const NativeDuty demand = throttle - native_deadband;
+                    motor_controller.setNativeTargetSpeed(libecu::multiplyTo<NativeSpeed>(demand, native_max_speed));
+                }
+            } else {
+                motor_controller.setNativeTargetSpeed(NativeSpeed{});
+            }
 #endif
 
             console.onControlTick();

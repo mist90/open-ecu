@@ -8,7 +8,6 @@ sampling, PWM limits and loop rates enter through `BoardInfo`.
 ## Contents
 
 - [Control pipeline and units](#control-pipeline-and-units)
-- [Parking and protective braking](#parking-and-protective-braking)
 - [Speed-loop tuning](#speed-loop-tuning)
 - [Hall feedback and PLL](#hall-feedback-and-pll)
 - [Six-step commutation](#six-step-commutation)
@@ -24,26 +23,27 @@ The controller separates the mechanical command from electrical actuation:
 
 ```text
 Velocity mode, MOTOR_1 with FOC:
-Hall edges -> six-sector period / PLL -> mechanical feedback
+Hall edges -> qualified Hall period or PLL fallback -> mechanical feedback
 ramped speed - mechanical feedback -> shape error -> speed PI with current limits -> Iq* (A)
 phase ADC + rotor angle from PLL -> measured Id/Iq
 Id* = 0, Iq* and measured Id/Iq -> d/q current PIs -> Vd/Vq -> voltage limit -> SVPWM
 ```
 
-The current loop and PLL run at **20 kHz** on STM32 (`Ts = 50 us`). The
-outer speed PI runs at **1 kHz** by default. Speed measurement and its
-`alpha=0.5` filter, the setpoint ramp, gain selection, rolling integral limit and foreground
-telemetry stay at **100 Hz**. On a coincident tick the new limits and feedback
-precede a single PI step; between measurements the PI integrates the held
-error and observes the latest saturation. `-DSPEED_PI_HZ=100` selects the
-original PI cadence. The [matched rate experiment](../tests/test_speed_pi_rate/README.md)
-compares 100 and 500 Hz on the host with a 16-kHz MOTOR_1 current loop.
+The speed PI requests **current**. Only the inner [d/q PIs](#ordinary-dq-pi-strategy) request voltage.
+
+The current loop and PLL run at 20 kHz on STM32.
+The outer speed PI runs at **1 kHz** by default.
+The speed measurement, setpoint ramp, rolling integral limit and telemetry remain at **100 Hz**.
+On a coincident tick they run before a single PI step; between samples the PI
+integrates the held error and observes the latest inner-loop saturation.
+`-DSPEED_PI_HZ=100` selects the original PI cadence for comparison. See the
+[100/500-Hz speed-PI comparison](../tests/test_speed_pi_rate/README.md).
 
 The mechanical mode chooses the current source: in velocity mode the speed
 PI supplies the target; torque and open-loop modes take a signed ampere
-command. The electrical algorithm chooses how to meet it: six-step regulates
-the current in the conducting shunt; FOC regulates the measured d/q currents
-with one PI per axis.
+command. The electrical algorithm chooses how to meet that target: six-step
+regulates the current in the conducting shunt; FOC regulates the measured
+d/q currents with one PI per axis.
 
 In open-loop operation, a PWM-clocked angle generator supplies the commanded
 field angle and speed. Hall tracking continues to describe the physical rotor.
@@ -70,37 +70,6 @@ Sources: [shared application](../libecu/src/main.cpp),
 [controller](../libecu/src/bldc_controller.cpp),
 [sampling clocks](../libecu/include/control_timing.hpp).
 
-## Parking and protective braking
-
-Selecting [`PARKING`](AT_COMMANDS.md#drive-mode-atdmode) discards the traction
-setpoints. The bridge stays off while the absolute wheel speed is at or below
-0.1 mechanical RPS. Above that threshold, the brake tracks the physical
-Hall/PLL angle and requests q-axis current opposing the wheel. The current
-grows with Hall-sector travel and rotor speed during that push. At a reversal
-or an invalid Hall sector the current loop drops the old torque; no holding
-field remains at standstill.
-
-The parking ceiling is the smaller of 15 A and the configured brake-current
-rating. With the default motors and board ratings the limits are:
-
-| Board / motor | Parking | Service or undervoltage brake |
-|---|---:|---:|
-| STM32G431 / JK42BLS01 | 6 A | 6 A |
-| STM32F410 / MOTOR_1 | 15 A | 20 A |
-
-The service brake starts with the measured wheel speed as its reference and
-ramps it down at **2 mechanical RPS/s**. The speed PI commands only opposing
-torque. A moving closed-loop FOC bridge keeps its current integrators on
-handover. A previously unpowered wheel needs at least **0.2 RPS** of forward
-motion for pickup. Below **0.1 RPS** on both PLL and speed feedback the bridge
-parks. Releasing the handle or the manual throttle while moving requests zero
-torque; the previous traction command is not restored.
-An undervoltage brake request instead opposes motion in either direction at
-10 A per mechanical RPS, without the service brake's entry threshold. Both
-use rotor-tracked FOC; the service brake also obeys the drive current rating.
-If PARKING is selected its lower ceiling still applies. A hard inhibit or regeneration ban takes
-precedence over all three brakes; see the [board protection inputs](PORTING_GUIDE.md#board-protection-inputs).
-
 ## Speed-loop tuning
 
 **Mechanical feedback, 100 Hz.** The MOTOR_1 Hall IRQ timestamps real transitions.
@@ -118,13 +87,12 @@ Duplicate IRQs do not refresh a timestamp.
 `in.velocity_feedback_rps` supplies the speed PI and its rolling integral limit.
 The latest-sector sample bypasses the `alpha = 0.5` filter; full-turn and fallback
 samples use it. `in.current_speed_rps` independently filters the PLL speed for
-telemetry and guards. Both speeds are signed relative to the effective drive direction.
+telemetry and guards. Both speeds are signed relative to the selected direction.
 JK42 uses the PLL for both. See the
 [period estimator](../libecu/include/hall_period_speed.hpp) and [signal ownership](CONTROL_IO.md).
 
 **Setpoint and error, 100 Hz.** MOTOR_1 raises the speed reference by up to 0.02 RPS
-per tick and lowers it by up to 0.01 RPS per tick. From the ramped target and
-measured speed, prepare one PI input:
+per tick and lowers it by up to 0.01 RPS per tick. From the ramped target and measured speed, prepare one PI input:
 
 ```text
 e    = ramped_target - velocity_feedback_rps
@@ -136,8 +104,8 @@ Small, rapid deviations from the moving mean get about one eighth of their usual
 gain. A sustained error passes in full as the mean catches up; there is no deadband.
 For a large transient the correction is at most 0.21875 RPS. Both P and I use `e_PI`.
 
-**Speed PI, 1 kHz on STM32 by default.** Each PI tick reuses the latest shaped
-speed error and integral limit:
+**Speed PI, 1 kHz on STM32 by default.** Each PI tick reuses
+the latest shaped speed error and integral limit:
 
 ```text
 I = clamp(I + Ts*Ki*(e_PI + previous_e_PI)/2, I_min, I_max)
@@ -148,26 +116,16 @@ I = clamp(I + Kb*Ts*(Iq* - requested), I_min, I_max)         # back-calculation
 
 If the live inner-loop saturation has the same sign as the error, skip the
 trapezoidal increment; the integral bounds and back-calculation still apply.
-Gating off discards the prepared PI output. Rearming seeds the ramp from the new signed
+Parking discards the prepared demand. Rearming seeds the ramp from the new signed
 feedback, and a zero request at standstill clears the residual PI output.
-
-`BldcController::setSpeedPi(kp, ki)` retunes the speed PI without resetting it.
-A live Kp change adjusts the integral to preserve the last output at the last
-sampled error; a Ki-only edit keeps
-the integral and error history. Integration continues on the next tick.
-The setter rejects unrepresentable gains. While velocity control is active,
-it also rejects a changed tuning if either loop is saturated, the new
-integral would exceed its limits, or the operating point changed during
-the rebase. On failure it returns `false` and keeps the previous gains.
 
 ### MOTOR_1 defaults
 
 | Setting | Value |
 |---|---:|
-| Current output limits | -6 to +20 A on STM32F410 and STM32G431 with MOTOR_1 (motor ceiling +45 A, limited by the board) |
+| Current output limits | -6 to +20 A on the STM32 ports |
 | Speed-PI integral limits | -4 A to a rolling upper bound: 12 A through 0.125 RPS, then +16 A per RPS up to the current limit |
 | Normal speed setpoint | 2 rev/s² rising; 1 rev/s² falling |
-| Service-brake setpoint | 2 rev/s² toward zero from measured speed |
 | Speed-PI gains (all speeds) | Kp = 46 A/RPS, Ki = 20 A/(RPS·s) |
 | Speed-PI back-calculation gain | 2 / s |
 | Measured-speed LPF alpha | 0.5 per 10-ms measurement; bypassed for qualified latest-sector PI feedback |
@@ -176,25 +134,24 @@ the rebase. On failure it returns `false` and keeps the previous gains.
 The defaults `speed_pi_kp` and `speed_pi_ki` in
 [`motor_config.hpp`](../libecu/include/motor_config.hpp) apply at every signed
 wheel speed. All `MOTOR_1` ports use the same pair; JK42BLS01 uses **0.025/0.025**.
-There is no additional slew limiter on `Iq*` after the PI.
+There is no additional slew limiter on `Iq*` after the PI. On an AT port,
 [`AT+SPID`](AT_COMMANDS.md#speed-pi-parameters-atspid) can change the gains until reboot.
 
 ### How much positive current is available?
 
-The PI can request the full configured drive current even at standstill. The
+The PI may request its full configured drive current, even at standstill. The
 [rolling limit](../libecu/include/control_calibration.hpp) bounds only the integral:
 motion in the commanded direction increases `I_max` above its 12 A starting value.
-If the board is rated below 12 A, its rating already limits the integral at rest.
-The proportional term responds to the shaped speed error on the first PI sample.
+A board rated below 12 A already limits the integral to its own rating. The
+proportional term responds to speed error immediately. Wheel acceleration depends
+on the applied torque, inertia and load; the speed loop does not limit it separately.
 
-`current_min` is the motor braking floor; `current_max` is the lower of the board
-and motor drive ratings. If the board supplies a live protection cap `C`,
-the PI intersects these rails with `[−C, +C]` before back-calculation.
-The PI publishes the bounded `Iq*` directly, with no
-additional slew limit. Wheel acceleration depends on torque, inertia and load.
-The F410's [raw-current trip](NUCLEO_F410RB_IHM08M1.md#hardware-overcurrent-protection)
-remains independent. The [dynamics fixture](../tests/test_speed_dynamics/README.md)
-exercises launch, load application and release.
+Normally `current_min` is the motor braking floor and `current_max` is the lower
+of the board and motor drive ratings. A port's independent current guard can narrow both rails. If its available
+current magnitude is `C`, the PI uses `max(current_min, -C)` and `min(current_max, C)`
+before back-calculation. A hard trip parks the bridge. The
+[dynamics fixture](../tests/test_speed_dynamics/README.md) exercises launch, load and release;
+[`test_control`](../tests/test_control/run.sh) exercises both current rails and their recovery.
 
 ### Inertia and earlier gains
 
@@ -300,9 +257,10 @@ PLL synchronization and Hall-health fault status are separate signals.
 ### Continuous angle from discrete sectors
 
 The PLL compares its estimated angle with the latest Hall sector exactly once
-per current tick. In `NEUTRAL` it tracks a coasting wheel while PWM
-and acquisition run. Without PWM it holds its last estimate; pending Hall
-edges, SysTick and telemetry do not create a rotor tick.
+per prepared PWM frame. With the bridge in NEUTRAL it can still track a coasting
+wheel if the PWM clock and acquisition are running. If the carrier stops, Hall
+edges remain pending and the PLL holds the last estimate. SysTick and telemetry
+never synthesize elapsed PWM samples.
 
 Ignoring finite-number rounding, the tracking update is:
 
@@ -316,7 +274,7 @@ angle = wrap6(angle + Ts*phase_velocity)
 The shortest difference is formed over a six-step electrical revolution;
 the subsequent clamp limits detector error to half a step. The proportional
 term corrects phase promptly, while the integral estimates sustained speed.
-`MOTOR_1` uses `Kp = 100 s⁻¹`, `Ki = 5000 s⁻²`, regardless of the outer speed PI.
+`MOTOR_1` uses `Kp = 100 s⁻¹`, `Ki = 5000 s⁻²` at both 16 and 20 kHz.
 The sample period `Ts` above accounts for the carrier frequency. The ideal
 linear natural frequency is about 11.25 Hz; Hall quantization, detector
 clipping and reseeding modify the actual response.
@@ -471,8 +429,8 @@ or post-commutation blanking windows.
    The board must validate the sampling apertures of both retained phases.
 2. **Convert to stationary coordinates.** With zero phase-current sum,
    Clarke gives `Ialpha = Iu`, `Ibeta = (Iv-Iw)/sqrt(3)`.
-3. **Rotate into field coordinates.** Use the PLL angle (or the generated
-   angle in open loop) plus the motor's electrical offset:
+3. **Rotate into rotor coordinates.** Use PLL angle plus the motor's electrical
+   offset:
 
    ```text
    Id =  Ialpha*cos(theta) + Ibeta*sin(theta)
@@ -494,8 +452,8 @@ not establish this motor-specific alignment.
 
 With the [MOTOR_1 calibration](../libecu/include/motor_config.hpp), the d PI
 regulates `Id` toward zero; in velocity mode the q PI tracks the signed `Iq*`
-from the speed PI. Both run at **20 kHz** on STM32, with
-[board-specific feedback filtering](#current-feedback-filtering).
+from the speed PI. Both run once per current frame at **20 kHz** on STM32;
+the d/q feedback filter cutoff is configured separately by the board.
 
 ```text
 ed = Id* - filtered_Id     Vd_requested = Kp_d*ed + integral_d
@@ -587,9 +545,7 @@ A smoother filtered trace therefore does not establish lower total raw ripple.
 
 Raw dq values remain available in scope data. The separate reported-current
 LPF (`alpha = 0.005` per fast tick) is for slow telemetry, not current feedback.
-`LIBECU_RAW_CURRENT_TELEMETRY=1` publishes the current frame's value in that
-telemetry field without changing the dq feedback filters.
-Raw-current protection and board acquisition checks precede these filters.
+Board acquisition checks are independent of the speed loop.
 
 The optional zero-current noise-floor feature is disabled by default. When
 enabled, it suppresses feedback only at zero d/q demand and near standstill,
@@ -648,10 +604,6 @@ polygon corner extension; the final duty clamp handles rounding.
 
 Bus-derived limits and modulation normalization are cached, but refreshed
 before any changed bus sample is used, including a voltage collapse.
-With `LIBECU_PWM_BUS_LOOKAHEAD=1`, a single lower-priority writer can call
-`prepareFocBus(voltage)` on the controller when a calibrated auxiliary
-sample arrives. The current loop can use that result only on an exact match
-of bus voltage and modulation; otherwise it computes the values itself.
 
 ### Arithmetic and anti-windup
 
@@ -680,32 +632,29 @@ Continuous tuning is converted to per-sample gains outside the fast loop.
 The fixed path retains wide accumulators and bounded, explicitly rounded
 operations; sine/cosine use a table with interpolation.
 
-The board calls `BldcController::pwmInterruptHandler()` once per current
-period. The controller advances Hall/PLL tracking, selects rotor feedback
-or the generated field and reads the native current target from `MotorIo::in`.
-It reads shunt currents and cached bus voltage into `out.electrical`, then
-FOC or six-step writes the voltages, duties and saturation there directly.
-Six-step also commits the phase switching states on a commutation. In
-`NEUTRAL`, acquisition and physical rotor tracking can continue with the
-bridge parked.
+The board calls `BldcController::pwmInterruptHandler()` once for each qualified
+current frame. The controller advances Hall/PLL tracking, selects the real
+rotor or open-loop field, and runs the selected algorithm directly on
+`MotorIo::out.electrical`. The current regulator reads its target from
+`MotorIo::in` and the shunt/bus samples from `out.electrical`. It
+writes the applied voltages, phase duties and saturation before committing the
+PWM. Six-step also commits the switching states on a commutation.
 
-`io()` is live. Lower-priority readers copy the fields needed for one report
-under a short critical section; scope capture reads the completed tick in
-the current interrupt. FOC's three phase duties update every current tick,
-but its scalar modulation for telemetry is derived at 100 Hz when enabled.
+Slow readers take the fields they need under a short critical section.
+Current-interrupt capture reads the completed native I/O directly. The scalar
+FOC modulation magnitude, when enabled, is computed on the slow tick; the
+phase duties themselves are updated every carrier tick.
 
 The optional interrupt-token interface lets each `CriticalSection` restore
 its entry mask. Nested token guards and legacy C pairs require reverse-order
 release; ports without the option retain their existing nesting implementation.
 
-In-place updates, bounded LPF arithmetic and signed sine-table
-interpolation reduce work in the fast path without lowering the control rate.
-Target execution time still depends on the compiler, numeric profile and
-board's acquisition/interrupt implementation.
+Linked-ARM instruction counts are useful for comparing code paths but do not
+measure elapsed time on the board.
 
-Sources: [controller I/O and reader rules](CONTROL_IO.md),
+Sources: [controller I/O](../libecu/include/motor_io.hpp),
 [critical-section interface](../libecu/include/critical_section.hpp),
-[frame ownership and optional IRQ hooks](CURRENT_FRAME.md).
+[STM32 current-frame ownership](CURRENT_FRAME.md).
 
 ## Verification
 
@@ -717,8 +666,9 @@ bash tests/test_motor_pll/run.sh
 bash tests/test_pi_interface/run.sh
 bash tests/test_control/run.sh float
 bash tests/test_control/run.sh numeric-fixed
-bash tests/test_control/run.sh scooter-fixed
 bash tests/test_motor_calibration/run.sh
+bash tests/test_control/run.sh scooter-fixed
+bash tests/test_control/run.sh board-supply
 bash tests/test_speed_pi_rate/run.sh
 bash tests/test_foc/run.sh float
 bash tests/test_foc/run.sh fixed
@@ -726,7 +676,6 @@ bash tests/test_current_filter/run.sh
 bash tests/test_voltage_limit/run.sh
 bash tests/test_profile_math/run.sh
 bash tests/test_command_processor/run.sh
-bash tests/test_mtte/run.sh
 ```
 
 The suites cover Hall/PLL behavior, algorithm handover, feedback filters with
@@ -734,14 +683,11 @@ loop delay, both torque signs, saturation recovery, polygon geometry and
 reconstructed PWM voltages. The profile-math suite also audits the Cortex-M0
 fixed path for floating-point helpers.
 
-The [rolling-wheel torque observer](../libecu/include/mtte_observer.hpp)
-uses synchronized Hall speed and measured q-axis current to bound positive
-PI output. [`test_mtte`](../tests/test_mtte/run.sh) compares a plain PI with the
-same PI plus the observer. Matched road patches start from identical rolling
-conditions in each arm. The severe ice patch interrupts PLL lock; with 1% or 5%
-less contact force the observer reduces slip while the PLL stays locked.
-The CSVs record slip, transmitted force, lock loss and current limiting
-before the first loss. The observer is not enabled by either STM32 port.
+[`tests/test_mtte/run.sh`](../tests/test_mtte/run.sh) is a separate host experiment:
+it compares a plain PI with the same PI plus a wheel-force observer. Matched road patches
+start from identical rolling conditions in each arm. The severe ice patch interrupts
+PLL lock; with 1% or 5% less contact force the observer acts while the PLL stays locked.
+The CSVs record slip, transmitted force, lock loss and clipping before the first loss.
 
 The [speed-loop characterization](../tests/test_speed_loop/README.md) has its
 own retained comparison budgets: the historical 3/20 tuning exceeded them in

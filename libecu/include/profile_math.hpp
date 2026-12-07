@@ -9,6 +9,9 @@
 #include "foc_math.hpp"
 #include "control_optimization.hpp"
 #include "loop_profile.hpp"
+#if defined(LIBECU_TRACTION_RECIPROCAL) && LIBECU_TRACTION_RECIPROCAL
+#include "ecu_config.hpp"
+#endif
 #include <array>
 
 namespace libecu {
@@ -63,8 +66,8 @@ public:
 #if defined(LIBECU_TRACTION_RECIPROCAL) && LIBECU_TRACTION_RECIPROCAL
         constexpr unsigned knot_shift = 15; // 1/8 volt per interval in Q18.
         const uint32_t d = uint32_t(bus.raw());
-        const uint32_t offset = d - (34u << 18);
-        if (offset < (10u << 18)) {
+        const uint32_t offset = d - (reciprocal_min_v << 18);
+        if (offset < ((reciprocal_max_v - reciprocal_min_v) << 18)) {
             const auto* bounds = &RECIPROCAL_CHORD[offset >> knot_shift];
             const uint32_t a = bounds[0], gap = a - bounds[1];
             using Wide = uint64_t;
@@ -74,7 +77,8 @@ public:
             // N*(d-lo)*(hi-d)/(lo*hi) <= N*step²/(4*min_d²).
             // Rounding adds <2*d. Thus above*d - 2^48 and its half-divisor
             // bias fit a word; their low product is the entire residual.
-            static_assert((uint64_t(1) << 46) / (272u * 272u) + 3u * (44u << 18) < UINT32_MAX);
+            static_assert((uint64_t(1) << 46) / (uint64_t(first_knot) * first_knot) +
+                          3ULL * (uint64_t(reciprocal_max_v) << 18) < UINT32_MAX);
             const uint32_t excess = above * d;
             return Fraction::fromRaw(int32_t(above - (excess + (d - 1) / 2) / d));
         }
@@ -146,10 +150,12 @@ public:
 
 private:
 #if defined(LIBECU_TRACTION_RECIPROCAL) && LIBECU_TRACTION_RECIPROCAL
+    static_assert(reciprocal_min_v > 0 && reciprocal_min_v < reciprocal_max_v && reciprocal_max_v < (1u << 13));
+    static constexpr unsigned first_knot = 8 * reciprocal_min_v;
     inline static constexpr auto RECIPROCAL_CHORD = [] {
-        std::array<uint32_t, 81> knots{};
+        std::array<uint32_t, 8 * (reciprocal_max_v - reciprocal_min_v) + 1> knots{};
         for (unsigned i = 0; i < knots.size(); ++i) {
-            const uint32_t d = (272u + i) << 15;
+            const uint32_t d = (first_knot + i) << 15;
             knots[i] = uint32_t(((uint64_t(1) << 48) + d - 1) / d);
         }
         return knots;

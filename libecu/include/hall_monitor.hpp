@@ -196,6 +196,10 @@ struct HallMonitorParams {
 class HallMonitor {
 public:
     using Core = HallMonitorCore<ActiveNumericProfile, ActiveTiming::CURRENT_HZ>;
+    static constexpr HallMonitorParams defaultParameters() noexcept {
+        return {motor_config::hall_decay_us, 0.0f, 1, motor_config::hall_illegal_hold_us,
+                motor_config::hall_erratic_percent / 100.0f, float(motor_config::hall_min_edges), true};
+    }
     struct PreparedParameters {
         HallMonitorParams params;
         Core::PreparedParameters core;

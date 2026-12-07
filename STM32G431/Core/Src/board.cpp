@@ -211,7 +211,8 @@ extern "C" void motor_controller_pwm_interrupt_handler(void)
         // Check independently of SysTick so its loss cannot leave the bridge
         // running on stale Vbus. DMA publication carries its launch timestamp.
         if (!adc_driver.regularFresh(time_us())) pwm_driver.trip();
-        if (pwm_driver.faulted()) motor_controller->setDriveProtection(true, false, true);
+        if (pwm_driver.faulted() && motor_controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
+            motor_controller->setDriveMode(libecu::DriveMode::NEUTRAL);
         if (motor_controller->pwmInterruptHandler() && command_processor->wantsCurrentSample()) {
             command_processor->captureCurrentSample(motor_controller->io());
         }
@@ -235,9 +236,6 @@ void HAL_SYSTICK_Callback(void) {
     static uint32_t divider = 0;
     if (adc_running && !adc_driver.serviceRegular(time_us())) pwm_driver.trip();
     if (!control_enabled) return;
-#ifdef THROTTLE_BRAKE_CONTROL
-    motor_controller->setManualBrake(readBrakeButton());
-#endif
     const auto tick = libecu::ActiveTiming::nextSysTick(divider);
     if (tick != libecu::ControlTick::Service) {
         if (tick == libecu::ControlTick::SpeedPiOnly && motor_controller && !pwm_driver.faulted())
@@ -246,7 +244,8 @@ void HAL_SYSTICK_Callback(void) {
     }
     control_tick = true;
     if (motor_controller) {
-        if (pwm_driver.faulted()) motor_controller->setDriveProtection(true, false, true);
+        if (pwm_driver.faulted() && motor_controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
+            motor_controller->setDriveMode(libecu::DriveMode::NEUTRAL);
         motor_controller->update();
     }
 }
@@ -293,6 +292,10 @@ public:
         info_.nominal_bus_voltage    = BLDC_NOMINAL_VBUS;
         info_.requested_dead_time_ns = BLDC_DEAD_TIME_NS;
         info_.actual_dead_time_ns    = pwm_driver.getActualDeadTimeNs();
+        info_.max_duty_cycle         = g431::MAX_DUTY;
+        info_.max_modulation         = g431::MAX_MODULATION;
+        info_.max_bus_voltage        = g431::MAX_BUS_VOLTAGE;
+        info_.max_drive_current_a    = g431::MAX_DRIVE_CURRENT_A;
         info_.current_feedback_filter_hz = BLDC_CURRENT_FEEDBACK_FILTER_HZ;
 
         // DTG is quantised, so print what the hardware really got rather than
@@ -424,16 +427,8 @@ public:
 
     ActiveNumericProfile::Duty readNativeThrottle() noexcept override
     {
-        ActiveNumericProfile::Duty value{};
-        readManualThrottle(value);
-        return value;
-    }
-
-    bool readManualThrottle(ActiveNumericProfile::Duty& value) noexcept override
-    {
-        if (pwm_driver.faulted() || !adc_driver.regularFresh(time_us())) return false;
-        value = adc_driver.convertNativeThrottle(adc_driver.readRawPotentiometer());
-        return true;
+        if (pwm_driver.faulted() || !adc_driver.regularFresh(time_us())) return {};
+        return adc_driver.convertNativeThrottle(adc_driver.readRawPotentiometer());
     }
 
     bool brakeEngaged() noexcept override { return readBrakeButton(); }

@@ -17,27 +17,24 @@ Stop:     1 bit
 Flow:     None
 ```
 
-Both STM32 ports use **USART2**:
+The UART is routed through **USART2** on the STM32G431:
 
-| Board | MCU TX | MCU RX |
-|-------|--------|--------|
-| STM32G431 | PB3 | PB4 |
-| STM32F410 | PA2 | PA3 |
-
-On the Nucleo the [ST-LINK USB VCP](NUCLEO_F410RB_IHM08M1.md#uart-over-usb-and-swd)
-carries this link.
+| Signal | Pin | Direction |
+|--------|-----|-----------|
+| TX | PB3 | MCU output |
+| RX | PB4 | MCU input |
 
 ### Sending Your First Command
 
-1. Open the board's serial port.
-2. Send `AT+VER?*0DA3\r\n` (`0DA3` is the CRC-16/CCITT-FALSE of `AT+VER?`).
-3. Look for `+VER:<version>\r\n`; periodic telemetry can be interleaved.
+1. Connect your serial adapter
+2. Send a command with CRC: `AT+VER?*CRC\r\n`
+3. Calculate CRC of `AT+VER?` using CRC-16/CCITT-FALSE
+4. You should receive `+VER:1.0.0\r\n`
 
 Python example:
 
 ```python
 import serial
-import time
 
 CRC_POLY = 0x1021
 
@@ -53,30 +50,24 @@ def crc16(data: bytes) -> int:
             crc &= 0xFFFF
     return crc
 
-def query(ser: serial.Serial, cmd: str, prefix: str):
+def send(ser: serial.Serial, cmd: str):
     crc = crc16(cmd.encode("ascii"))
     frame = f"{cmd}*{crc:04X}\r\n"
     ser.write(frame.encode("ascii"))
-    deadline = time.monotonic() + 1
-    while time.monotonic() < deadline:
-        line = ser.readline().decode("ascii").strip()
-        if line.startswith(prefix) or line == "ERROR":
-            return line
-    raise TimeoutError(cmd)
+    return ser.readline().decode("ascii").strip()
 
-with serial.Serial("/dev/ttyACM0", 2000000, timeout=0.1) as ser:
-    print(query(ser, "AT+VER?", "+VER:"))
-    print(query(ser, "AT+STATUS?", "+STATUS:"))
+ser = serial.Serial("/dev/ttyACM0", 2000000, timeout=1)
+print(send(ser, "AT+VER?"))   # +VER:1.0.0
+print(send(ser, "AT+SPD=50.0"))  # OK
 ```
 
 A PyQt6-based monitor application is available at `utility/monitor.py` with real-time telemetry plotting and a current waveform tab.
 
 Connecting or reconnecting the monitor only sends CRC-framed queries; it does
-not change the mode or demand. It restores the speed setpoint from the first
-`+TM:tgt_speed`, not the measured speed in `+STATUS`. In open-field mode,
-`AT+SPD` sets field speed and `AT+CUR` sets current. The former voltage-mode
-selection (`AT+EMODE`) and direct duty (`AT+DUT`) commands return `ERROR` on
-both reads and writes. Applied duty and bus voltage remain available in telemetry.
+not change the mode or demand. In open-field mode, `AT+SPD` sets field speed
+and `AT+CUR` sets current. Voltage-mode selection (`AT+EMODE`) and direct duty
+(`AT+DUT`) have been removed: reads and writes return `ERROR`. Applied duty
+and voltage remain available in telemetry.
 
 ## CRC-16 Checksum
 
@@ -98,8 +89,8 @@ The implementation uses a 256-entry lookup table for speed. The full source is i
 ### Wire Format
 
 ```
-AT+SPD=50.5*1ED8\r\n
-            ^^^^  4 hexadecimal digits of the CRC
+AT+CMD=value*A1B2\r\n
+             ^^^^  4 hexadecimal digits of the CRC
 ```
 
 The CRC hex digits are uppercase. Four digits, zero-padded. For example a CRC of `0x00F1` becomes `*00F1`.
@@ -151,9 +142,7 @@ def format_at_command(cmd: str) -> str:
 
 ### Speed Control (AT+SPD)
 
-Set a nonnegative mechanical-RPS request. In VELOCITY it is the rotor speed
-target; in OPEN_LOOP it is the rotating field speed. `DMODE` sets direction.
-`AT+SPD?` always returns **measured rotor speed**, not the request.
+Set target motor speed or read the current measured speed.
 
 | | |
 |---|---|
@@ -161,7 +150,7 @@ target; in OPEN_LOOP it is the rotating field speed. `DMODE` sets direction.
 | **Query** | `AT+SPD?*<CRC>\r\n` |
 | **Set response** | `OK\r\n` |
 | **Query response** | `+SPD:123.45\r\n` |
-| **Set range** | 0.0 to 200.0 RPS on the wire; the controller clamps to its configured `max_speed_rps`. |
+| **Range** | 0.0 to 200.0 RPS |
 | **Unit** | Revolutions per second |
 
 In VELOCITY mode, `SPD=0` continues regulating while the rotor slows down. Once
@@ -184,10 +173,8 @@ commands retain normal PI control, even at standstill.
 ### Current Control (AT+CUR)
 
 Set the torque-current demand in TORQUE or OPEN_LOOP, or read the active current
-target. In VELOCITY the next active speed PI step overwrites a manual current
-setting. NEUTRAL, PARKING and protective stops discard traction demands.
-Well-formed `SPD` and `CUR` writes in range still receive `OK`; they are not
-stored for later. During active braking `AT+CUR?` reads the brake's current target.
+target. In VELOCITY the speed PI supplies this target. In NEUTRAL the drive
+clears the target and ignores new current and speed demands.
 
 | | |
 |---|---|
@@ -197,11 +184,9 @@ stored for later. During active braking `AT+CUR?` reads the brake's current targ
 | **Query response** | `+CUR:2.50\r\n` |
 | **Range** | -6.0 to 6.0 A |
 
-The AT setter accepts −6 to +6 A; the controller also clamps to its configured
-motor/board limits. The velocity PI can use the configured limits reported by
-`AT+MAXVALS?`, independently of the AT setter range. Traction current is signed
-relative to FORWARD or REVERSE. FOC can request braking torque with negative
-current; the six-step PI can reduce duty to zero but cannot apply negative duty.
+Current is signed relative to `AT+DMODE` and is clamped to the configured motor
+and board limits. FOC can request braking torque with negative current; the
+six-step PI can reduce its duty to zero but cannot apply a negative duty.
 
 **Examples:**
 
@@ -245,7 +230,8 @@ rate applies from the next control tick.
 > internal. Watch `cur_speed` for wheel response. In an earlier MOTOR_1 bench test stepping to 5 RPS:
 > `ACC=1` gives 0.99 RPS/s, `ACC=4` gives 4.7 RPS/s, `ACC=0` gives 25.6 RPS/s.
 
-`AT+SPD` is ignored in NEUTRAL and PARKING, so no speed ramp runs there.
+Note that `AT+SPD` is ignored entirely while `DMODE=2` (NEUTRAL), so a ramp
+cannot be observed there.
 
 **Keep it below what the PLL can follow.** The steady-state PLL tracking error
 during a ramp is `e_ss = α / ki` steps (α in steps/s², 1 RPS/s = 120 steps/s² on
@@ -255,10 +241,10 @@ motor runs away. See the tuning notes under [AT+PLLID](#pll-gain-tuning-atpllid)
 **Examples:**
 
 ```
-> AT+ACC=2.5*021B\r\n
+> AT+ACC=2.5*XXXX\r\n
 < OK\r\n
 
-> AT+ACC?*C5CB\r\n
+> AT+ACC?*XXXX\r\n
 < +ACC:2.50\r\n
 ```
 
@@ -278,10 +264,6 @@ Set or read the mechanical control mode.
 | 0 | OPEN_LOOP | `SPD` sets the rotating field's mechanical RPS; `CUR` sets its current. Hall telemetry still measures the rotor. |
 | 1 | VELOCITY | The speed PI compares `SPD` with measured rotor speed and supplies the current demand. |
 | 2 | TORQUE | `CUR` sets current directly; the field follows rotor feedback. |
-
-`AT+MODE=0` returns `ERROR` if the build omits open loop. Open-loop traction
-cannot run while the board forbids regeneration. During protective braking,
-`MODE` changes only the selection for subsequent traction.
 
 **Examples:**
 
@@ -310,13 +292,6 @@ the host does not set them.
 |-------|-----------|-------------|
 | 0 | SIX_STEP | The current PI (`AT+CPID`) uses the active DOWN-phase shunt and sets duty for the commutated phases. |
 | 1 | FOC | The d/q current PIs (`AT+FPID`) convert the errors in `Id` and `Iq` to voltage requests for space-vector PWM. |
-
-If the build omits six-step, `AT+ALGO?` reports `1`. `AT+ALGO=0` and
-both reads and writes of `AT+CPID` return `ERROR` without changing the drive.
-Both STM32 ports enable six-step and open loop by default; the
-[port configuration](PORTING_GUIDE.md#1-port-boundary) describes the two switches.
-`AT+ALGO?` reports the algorithm selected for traction. Parking and protective
-braking always use FOC with physical rotor feedback, even if six-step is selected.
 
 > **Switch at standstill or in NEUTRAL.** Changing algorithm is a step change
 > in the applied voltage — the outgoing algorithm's integrators are cleared and
@@ -356,7 +331,7 @@ angle and the rotor d axis, in **electrical degrees**.
 | **Set** | `AT+FANG=<degrees>*<CRC>\r\n` |
 | **Query** | `AT+FANG?*<CRC>\r\n` |
 | **Set response** | `OK\r\n` |
-| **Query response** | `+FANG:-60.00\r\n` |
+| **Query response** | `+FANG:-60.00\r\nOK\r\n` |
 
 Range -360.0 to 360.0.
 
@@ -372,7 +347,7 @@ produce little torque or accelerate the rotor the wrong way.
 
 ### Drive Mode (AT+DMODE)
 
-Set or read the **requested** drive mode. Both STM32 ports support all four values by default.
+Set or read the motor rotation direction.
 
 | | |
 |---|---|
@@ -385,32 +360,7 @@ Set or read the **requested** drive mode. Both STM32 ports support all four valu
 |-------|------|-------------|
 | 0 | FORWARD | Forward rotation |
 | 1 | REVERSE | Reverse rotation |
-| 2 | NEUTRAL | Coast; no traction request. |
-| 3 | PARKING | Resist wheel motion in either direction; no holding current at rest. |
-
-In PARKING the bridge stays off for wheel speeds up to **0.1 mechanical RPS**
-(6 RPM) in either direction.
-Above that speed, FOC uses the Hall-derived rotor angle to apply opposing
-current, up to **15 A** or the configured brake-current limit, whichever is
-lower. There is no fixed holding angle or host current setpoint.
-
-```
-> AT+DMODE=3*AA48\r\n
-< OK\r\n
-> AT+DMODE?*5F61\r\n
-< +DMODE:3\r\n
-```
-
-The readback does not indicate whether the bridge is energized. For example,
-it remains `3` with the wheel stationary, or `0` if a board protection suspends
-forward traction. A board brake can also act on a coasting wheel. After a stop
-clears, select `FORWARD` or `REVERSE` again, then send the new demand (`SPD`
-for velocity, `CUR` for torque, both for open loop).
-
-The monitor's **Requested Drive Mode** selector can resend the same direction.
-It disables the speed and current controls in NEUTRAL and PARKING. When you
-select PARKING it displays that selection only after `AT+DMODE?` confirms it:
-older firmware returns `ERROR` for the write and retains its previous selection.
+| 2 | NEUTRAL | Coast, no drive |
 
 ### Speed PI Parameters (AT+SPID)
 
@@ -418,7 +368,6 @@ Set or read the speed (outer-loop) PI gains. Its output is current in amperes
 for either electrical algorithm. `AT+SPID?` reads the configured pair at any speed
 (`46.000,20.000` by default on `MOTOR_1`). An accepted write applies across all
 speeds and drive restarts until reboot. A rejected write leaves both gains unchanged.
-See [MOTOR_1 defaults](software.md#motor_1-defaults).
 Repeating a setting or changing only `ki` retains the integral and the previous
 error. With velocity control active, a `kp` change compensates the integral to
 preserve the last command at the same error. Normal integration and response to
@@ -443,10 +392,10 @@ and the setpoint ramp are updated separately at 100 Hz.
 **Examples:**
 
 ```
-> AT+SPID=0.05,1.0*EB29\r\n
+> AT+SPID=0.05,1.0*XXXX\r\n
 < OK\r\n
 
-> AT+SPID?*5695\r\n
+> AT+SPID?*XXXX\r\n
 < +SPID:0.050,1.000\r\n
 < OK\r\n
 ```
@@ -468,23 +417,25 @@ compile-time current-loop rate (20 kHz on STM32G431).
 **Examples:**
 
 ```
-> AT+CPID=0.1,2.0*F47B\r\n
+> AT+CPID=0.1,2.0*XXXX\r\n
 < OK\r\n
 
-> AT+CPID?*52CF\r\n
+> AT+CPID?*XXXX\r\n
 < +CPID:0.100,2.000\r\n
 < OK\r\n
 ```
 
 ### Firmware Version (AT+VER)
 
-Read the version string selected by the board and numeric profile in
-[G431](../STM32G431/Core/Inc/ecu_config.hpp) or [F410](../STM32F410/Core/Inc/ecu_config.hpp).
+Read the firmware version string.
+
+The numerical-profile branch reports `1.0.0-pi-float` or `1.0.0-pi-fixed` to
+identify the selected speed/six-step-current PI kernel arithmetic.
 
 | | |
 |---|---|
 | **Query** | `AT+VER?*<CRC>\r\n` |
-| **Response** | `+VER:1.2.0-control-float\r\n` (G431 float example) |
+| **Response** | `+VER:1.0.0\r\n` |
 
 ### Motor Status (AT+STATUS)
 
@@ -501,21 +452,20 @@ Response fields in order:
 |-------|------|-------------|
 | ctrl_mode | int | Control mode (0=OPEN_LOOP, 1=VELOCITY, 2=TORQUE) |
 | 1 | int | Legacy field 2: always the literal `1` for wire compatibility. |
-| speed | float | Filtered mechanical rotor speed in RPS, signed relative to the effective drive direction; not the speed command. |
+| speed | float | Current motor speed in RPS |
 | target_cur | float | Target current in Amperes |
 | duty | float | Six-step applied duty, or FOC modulation depth when enabled (see below). |
 | bus_volt | float | Bus voltage in Volts |
-| algo | int | Selected traction algorithm (0=SIX_STEP, 1=FOC), as in `AT+ALGO?`. |
-| id | float | Measured d-axis current in amperes (0 while running six-step). |
-| iq | float | Measured q-axis current in amperes (0 while running six-step). |
+| algo | int | Drive algorithm (0=SIX_STEP, 1=FOC) |
+| id | float | Measured d-axis current in Amperes (0 in six-step) |
+| iq | float | Measured q-axis current in Amperes (0 in six-step) |
 | angle_e | float | Electrical angle used by the algorithm, degrees |
 
 `+STATUS`, `+TM` and `+OSC` report the same scalar duty: the applied duty for
 six-step, or the modulation depth derived from `Ud`, `Uq` and the DC bus on
-the 100-Hz tick for FOC. It reads zero when the effective drive mode is NEUTRAL
-or the controller is not running. With `LIBECU_FOC_DUTY_TELEMETRY=0`, only the
-FOC scalar is suppressed; FOC still updates all three phase duties each current
-tick. Field positions have not changed.
+the slow tick for FOC. It reads zero in NEUTRAL or if FOC duty reporting is
+disabled. It is not one of the three individual FOC phase duties. Field
+positions have not changed.
 
 **Example:**
 
@@ -544,23 +494,18 @@ Response fields in order (all printed with 2 decimals):
 | max_current | float | `max_current` -- maximum current in Amperes |
 | max_voltage | float | `max_voltage` -- maximum bus voltage in Volts |
 | max_duty | float | `max_duty_cycle` -- maximum duty cycle (0.0-1.0) |
-| max_temp | float | `max_temperature_c` -- thermal cut-out in degrees Celsius. Above it the bridge switches off, as on overvoltage. |
-
-`min_current` and `max_current` are the traction-current rails. A protective
-brake uses a [separate current limit](software.md#parking-and-protective-braking).
+| max_temp | float | `max_temperature_c` -- thermal cut-out in degrees Celsius. Above it the drive goes to NEUTRAL, the same way over-voltage does |
 
 **Example:**
 
 ```
-> AT+MAXVALS?*2C81\r\n
+> AT+MAXVALS?*XXXX\r\n
 < +MAXVALS:200.00,-6.00,6.00,36.00,0.95,100.00\r\n
 ```
 
 ## Telemetry (AT+TM)
 
-Enable or disable continuous telemetry streaming. The foreground sends motor
-state on the 100-Hz service flag. [PLL telemetry](#pll-telemetry-atpll) uses
-the same cadence.
+Enable or disable continuous telemetry streaming. The foreground sends motor state data every 10 ms on the 100-Hz service flag. Both +TM and +PLL telemetry (see [AT+PLL](#pll-telemetry-atpll)) use that same cadence.
 
 | | |
 |---|---|
@@ -591,7 +536,7 @@ Each line is a newline-terminated tuple (uses `\n` only, not `\r\n`):
 | meas_cur | float | Measured current in amperes. Builds with `LIBECU_RAW_CURRENT_TELEMETRY` report the latest sample; other builds apply the configured low-pass filter. Use `AT+OSC` for consecutive unfiltered current samples. |
 | bus_volt | float | Bus voltage in Volts |
 | pll_angle | float | PLL rotor angle in steps (0.0-6.0, one electrical period) |
-| temp | float | NTC temperature in degrees Celsius (G431 PB14, F410 PC2). `-273.0` means an invalid reading. Above `max_temperature_c` (see [AT+MAXVALS](#maximum-values-atmaxvals)) the bridge switches off. |
+| temp | float | NTC temperature in degrees Celsius (PB14). `-273.0` means the sensor read open or the conversion failed -- not a cold motor. Above `max_temperature_c` (see [AT+MAXVALS](#maximum-values-atmaxvals)) the drive trips to NEUTRAL |
 
 `temp` was appended after the other nine fields, so a parser that splits on `;` and
 reads the first nine still works. Prefer `len(fields) >= 9` over `== 9`.
@@ -629,7 +574,7 @@ The oscilloscope alternates between capture and transmission using one buffer:
 | Parameter | Value |
 |-----------|-------|
 | Buffer size | `LIBECU_OSC_BUFFER_SIZE` (default 1024 samples) |
-| Capture rate | One sample per completed current tick while accumulating (20 kHz on both STM32 ports) |
+| Capture rate | One sample per current-loop interrupt (20 kHz on STM32G431/F410) |
 | Burst duration | 1024 / 20000 = 51.2 ms at 20 kHz |
 | End of capture | Buffer full |
 
@@ -689,12 +634,12 @@ After the end-of-burst marker, oscilloscope continues capturing the next burst (
 **Example burst:**
 
 ```
-+OSC:0,1500,2000,35,3,-12,1500,212
-+OSC:1,1485,2000,35,3,-15,1485,212
-+OSC:2,1520,2000,35,3,-9,1520,213
-+OSC:3,1490,2000,35,3,-10,1490,213
++OSC:0,1500,2000,35,3
++OSC:1,1485,2000,35,3
++OSC:2,1520,2000,35,3
++OSC:3,1490,2000,35,4
 ...
-+OSC:1023,1510,2000,35,5,-8,1510,345
++OSC:1023,1510,2000,35,5
 +OSC:
 ```
 
@@ -735,7 +680,7 @@ Each line is a newline-terminated tuple (uses `\n` only, not `\r\n`):
 | angle_per_second | float | PLL-estimated rotor speed in steps/sec (6 steps = 1 electrical revolution) |
 | pll_integral | float | PI integrator term in steps/sec (clamped to ±max_electrical_speed) |
 | angle | float | PLL-estimated rotor angle in steps [0..6) (6 steps = 1 electrical revolution) |
-| hall_state_raw | int | Last valid decoded Hall sector [0..5] supplied to the PLL (not the three-bit GPIO pattern). |
+| hall_state_raw | int | Actual Hall sensor reading [0..5] (raw GPIO state before any filtering) |
 | is_sync | int | PLL synchronized with Hall sensor flag (1 = tracking, 0 = snapping angle to Hall) |
 
 **Example:**
@@ -746,11 +691,7 @@ Each line is a newline-terminated tuple (uses `\n` only, not `\r\n`):
 +PLL:288.712;219.502;5.028;2;0
 ```
 
-`angle` and `+TM:pll_angle` describe the same physical rotor, but the two
-reports take separate snapshots; a current tick can occur between them.
-Within one `+TM` line, `meas_pos - pll_angle` wrapped to [−3, +3] gives
-sector-to-estimate error in Hall steps. See [PLL lock detection](software.md#synchronization-and-reseeding)
-for the filtered error threshold.
+**Note:** The `angle` field mirrors `+TM:pll_angle` (same value, sampled at the same tick). Position fields `meas_pos` and `tgt_pos` remain `+TM:`-only. To compute the PLL tracking error, use `+TM:` fields: `error = measured_position - pll_angle` (wrapped to [-3, +3] per electrical period). The slip threshold is 3.0 steps.
 
 ## Hall Health Telemetry (AT+HSTATUS)
 
@@ -787,7 +728,7 @@ Unbuffered, like `+PLL`. Every field is a leaky accumulator or a running total r
 ```
 +HSTATUS:0;0.00;0.00;301.50;0;18422;3;0
 +HSTATUS:0;0.00;0.00;298.12;41;18512;5;50
-+HSTATUS:1;0.00;0.00;44.80;37;18544;2;300
++HSTATUS:1;0.00;0.00;44.80;37;18544;2;312
 ```
 
 ### Reading it
@@ -806,13 +747,9 @@ The two scores are the useful numbers, because each is directly comparable to it
 
 - **`invalid_score` is counting, and counting does not work here.** At 9 RPS the benign rate settles it near 1766, while a genuinely stuck line would settle it near 90 - the benign rate is twenty times the fault signature, so no threshold separates them. `invalid_threshold` therefore defaults to 0 (disabled). Enable it only on hardware where illegal codes are genuinely rare.
 - **`erratic_score` is the position-corruption margin, expressed as a fraction.** It is deliberately not a count: a count scales with the edge rate, so any absolute threshold is really a speed limit. A captured false positive showed this - at 6 RPS under 2 A of load, healthy running produced a surplus of 14-21 non-advancing edges against ~345 total, and the old absolute threshold of 20 tripped on it. As a fraction that is 0.06, against a threshold of 0.35. Unloaded running measures near 0.00; genuine chatter approaches 1.0 because the edges cancel completely.
-- **`edge_accum / 0.5` estimates edges per second.** At steady speed compare
-  it with `abs(+TM:cur_speed) × 6 × pole_pairs`; `cur_speed` alone is in
-  mechanical RPS. A large discrepancy can indicate missing or spurious edges.
+- **`edge_accum / 0.5` is the edge rate**, which should equal the electrical speed in steps/sec. A large mismatch against `+TM:cur_speed` means edges are being lost or manufactured.
 
-A latched Hall fault prevents Hall-controlled traction and braking. The
-monitor also observes Hall during open-loop traction, where the generated
-field does not use that feedback.
+A latched fault forces `DriveMode::NEUTRAL`. It does *not* re-assert every cycle - it latches once, so a persistent condition reads as a fault rather than as commands being silently ignored.
 
 ## Clear Hall Fault (AT+HCLEAR)
 
@@ -823,8 +760,7 @@ Release a latched Hall fault and zero the monitor's accumulators. Use after deal
 | **Command** | `AT+HCLEAR*<CRC>\r\n` |
 | **Response** | `OK\r\n` |
 
-Clearing a Hall fault does not restore traction. To resume, reselect the drive
-direction with `AT+DMODE`, then send a fresh demand.
+The drive stays in `NEUTRAL` after clearing - re-enable it with `AT+DMODE`.
 
 ## PLL Gain Tuning (AT+PLLID)
 
@@ -837,18 +773,17 @@ Set or read the PLL PI gains.
 | **Set response** | `OK\r\n` |
 | **Query response** | `+PLLID:100.000,5000.000\r\nOK\r\n` |
 
-**Motor defaults:** JK42BLS01 uses `kp=100`, `ki=5000` (ω_n=70.7 rad/s,
-ζ=0.707); MOTOR_1 uses `kp=50`, `ki=1250`.
+**Default values:** `kp=100.0`, `ki=5000.0` (giving ω_n=70.7 rad/s, ζ=0.707).
 
 Exactly two finite coefficients are required, as for the other PI controllers.
 
 **Examples:**
 
 ```
-> AT+PLLID=100,5000*728F\r\n
+> AT+PLLID=100,5000*XXXX\r\n
 < OK\r\n
 
-> AT+PLLID?*03A9\r\n
+> AT+PLLID?*XXXX\r\n
 < +PLLID:100.000,5000.000\r\n
 < OK\r\n
 ```
@@ -890,7 +825,7 @@ ERROR\r\n
 | `AT+ACC?` | Query | -- | `+ACC:2.00` |
 | `AT+MODE=<val>` | Set | 0, 1, 2 | `OK` |
 | `AT+MODE?` | Query | -- | `+MODE:1` |
-| `AT+DMODE=<val>` | Set | 0, 1, 2, 3 | `OK` |
+| `AT+DMODE=<val>` | Set | 0, 1, 2 | `OK` |
 | `AT+DMODE?` | Query | -- | `+DMODE:0` |
 | `AT+SPID=<kp>,<ki>` | Set | two finite floats | `OK` |
 | `AT+SPID?` | Query | -- | `+SPID:0.050,1.000` |
@@ -898,15 +833,15 @@ ERROR\r\n
 | `AT+CPID?` | Query | -- | `+CPID:0.050,1.000` |
 | `AT+ALGO=<val>` | Set | 0, 1 | `OK` |
 | `AT+ALGO?` | Query | -- | `+ALGO:0` |
-| `AT+FPID=<kp>,<ki>` | Set | two finite gains representable in the active profile | `OK` |
-| `AT+FPID?` | Query | -- | `+FPID:0.5498,516.7920` |
+| `AT+FPID=<kp>,<ki>` | Set | any float | `OK` |
+| `AT+FPID?` | Query | -- | `+FPID:2.1991,2067.2000` |
 | `AT+FANG=<deg>` | Set | -360.0 .. 360.0 | `OK` |
 | `AT+FANG?` | Query | -- | `+FANG:-60.00` |
-| `AT+PLLID=<kp>,<ki>` | Set | two finite gains representable in the active profile | `OK` |
+| `AT+PLLID=<kp>,<ki>` | Set | any float | `OK` |
 | `AT+PLLID?` | Query | -- | `+PLLID:100.000,5000.000` |
-| `AT+VER?` | Query | -- | `+VER:1.2.0-control-float` |
+| `AT+VER?` | Query | -- | `+VER:1.0.0` |
 | `AT+STATUS?` | Query | -- | `+STATUS:1,1,23.45,...` |
-| `AT+MAXVALS?` | Query | -- | `+MAXVALS:200.00,-6.00,6.00,36.00,0.95,100.00` |
+| `AT+MAXVALS?` | Query | -- | `+MAXVALS:200.00,-6.00,6.00,36.00,0.95` |
 | `AT+TM=<0|1>` | Set | 0, 1 | `OK` |
 | `AT+PLL=<0|1>` | Set/Query | 0, 1 | `OK` / `+PLL:1` |
 | `AT+HSTATUS=<0|1>` | Set/Query | 0, 1 | `OK` / `+HSTATUS:1` |

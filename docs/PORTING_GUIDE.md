@@ -37,13 +37,21 @@ measured-current limits. For example, the
 parks the bridge. A port that enables `LIBECU_SPEED_PI_CURRENT_CAP` can also narrow
 both PI output rails with `updateProtectionCap()` before a hard trip.
 
-`BoardInfo::max_brake_current_a` specifies the board's braking current rating;
-zero (the STM32 default) uses the ordinary drive rating. The shared main caps
-either rating at the selected motor's `BLDC_MAX_CURRENT`. A controller built
-directly with `MotorControlParams` can supply its qualified braking limit in
-`max_brake_current` (zero uses `max_current`). PARKING is additionally capped
-at 15 A, the service brake at the drive rating, and the undervoltage brake at
-63.6 A. The negative traction-current rail is independent of these limits.
+Set the electrical limits explicitly in `BoardInfo` and pass the actual gain,
+divider and NTC calibration to the ADC. Omitting the NTC calibration reports
+an unavailable temperature. Motor feedback, PI and Hall tuning live in `motor_config.hpp`.
+
+The port selects protection at compile time in `ecu_config.hpp`. By default the
+controller supervises temperature and bus voltage and uses debounced Hall faults.
+`LIBECU_BOARD_SUPPLY_PROTECTION` makes the port responsible for those two limits.
+An active brake always requires a legal Hall sector, even in open loop.
+`LIBECU_BRAKE_PROFILE` names the header providing its service, parking and
+low-voltage brake characteristics and manual throttle rearm policy.
+With this profile `AT+DMODE=3` selects `PARKING`; `DMODE?` reports the requested mode during a suspension.
+
+Manual-input ports supply the normalized `throttle_deadband`. With
+`LIBECU_SPEED_PI_CURRENT_CAP` the port sets `current_cap_fall_a_s` and `current_cap_recovery_a_s`;
+with `LIBECU_TRACTION_RECIPROCAL` it sets `reciprocal_min_v` and `reciprocal_max_v` for the fast lookup interval.
 
 In FOC the d/q current PIs turn current errors into voltage requests for PWM.
 The generic motor calibration permits optional d/q decoupling; `MOTOR_1`
@@ -87,28 +95,6 @@ port, see [current frames and interrupt-state hooks](CURRENT_FRAME.md) for
 callback routing, cancellation and capture, and [controller I/O](CONTROL_IO.md)
 for field ownership.
 
-### Board protection inputs
-
-`BldcController::setDriveProtection(inhibited, service_brake, regen_allowed,
-undervoltage_brake)` publishes the board's four inputs together. A hard
-inhibit keeps the gates off. Service and undervoltage brake requests override
-traction and use Hall-tracked FOC. The speed tick consumes the manual and board
-brake contacts together. Both STM32 ports sample the physical contact in SysTick
-when manual control is enabled. If regeneration is forbidden, those brakes
-and PARKING coast; ordinary closed-loop traction can still apply current in
-the motoring direction. A board with a DC-link current measurement can publish
-it in amperes with `setBrakeBridgeCurrent()` (below −18 A reduces braking), or
-publish its own threshold decision with `setBrakeBridgeLimiting()`.
-Voltage thresholds, sensor calibration and hardware trips belong to the port.
-
-By default both STM32 ports tolerate short Hall glitches in normal traction.
-`BoardInfo::suspend_on_invalid_hall` selects immediate suspension on a single
-invalid sector during Hall-controlled traction. Active brakes always require
-a valid sector; a Hall reversal that disagrees with the PLL cuts the brake
-current on that frame. Use the
-[effective drive mode](CONTROL_IO.md#requested-and-effective-drive-modes) for
-board checks that depend on the bridge being driven.
-
 ### Command protocol and transport
 
 `Board::createConsole(BldcController&)` returns a statically allocated
@@ -146,11 +132,9 @@ messages emitted by board initialization or fault reporting. The shared main
 does not format or transmit protocol text. If the selected protocol owns
 throttle/brake arbitration, build without `THROTTLE_BRAKE_CONTROL` and implement
 that policy in its foreground tick using board callbacks.
-With manual control enabled, `brakeEngaged()` supplies the brake contact and
-`readManualThrottle(value)` supplies a normalized throttle sample. Return
-`false` for an invalid sample: it cannot confirm throttle release. After a
-protective stop the shared handler requires a valid idle sample followed by
-a new opening before it requests traction.
+With manual control enabled, `brakeEngaged()` supplies the brake contact.
+The stock STM32 ports supply a normalized sample via `readNativeThrottle()`.
+A port with an active brake profile supplies a qualified sample via `readManualThrottle(value)`.
 
 ## 2. MCU peripheral requirements
 
@@ -531,8 +515,7 @@ about 0.634 A, no Hall faults/overruns, and a maximum processing window of
   script. It previously blocked a manual `monitor.py` start and must not be
   confused with hardware BKIN or the normal 25-A software threshold.
 - `CUR=0` and `SPD=0` leave feedback active when the drive is enabled. Use
-  `DMODE=2` to request neutral at the end of a run; `DMODE=3` arms the
-  motion-dependent parking brake.
+  `DMODE=2` for a parked high-impedance bridge.
 
 ## 8. Bring-up and verification order
 

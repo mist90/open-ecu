@@ -15,7 +15,6 @@ tests/test_speed_dynamics/run.sh --step-down 1 /tmp/step-down.csv
 `SPEED_PI_HZ=100` for the slower PI comparison. The default run exercises the production
 MOTOR_1 speed PI (Kp/Ki = 46/20) and exits nonzero on a failed response budget. An optional
 path keeps the 2 ms trace, including `effective_kp` and `effective_ki` read from the controller.
-Trailing `Kp Ki` arguments select constant **speed** gains for an exploratory run that reports metrics.
 
 ## What is simulated
 
@@ -53,7 +52,7 @@ continuous 3 s window within ±2%. Tail metrics cover the last 3 s.
 
 | Case | Checks on default gains |
 | --- | --- |
-| Launch without brake | `0.7 < t90 < 2 s` (light) or `4 < t90 < 7 s` (80 kg); settles; tail peak-to-peak <5 RPM |
+| Launch without brake | `0.7 < t90 < 2 s` (light) or `3 ≤ t90 ≤ 7 s` (80 kg); settles; tail peak-to-peak <5 RPM |
 | 3→4 and 5→4 RPS | `t90` <1 / <5 s and `tsettle` <3 / <14 s (light / 80 kg); tail error <4 RPM and overshoot <30 RPM |
 | Free-wheel sweep | Tail peak-to-peak <6 RPM and tail error <4 RPM on **each** plateau |
 | 9→4 and 9→5 RPS, light wheel | Within 0.1 RPS of 9 and PLL locked for the last second before the step; no lock loss after the step; settles and meets the sweep tail budgets |

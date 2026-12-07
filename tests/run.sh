@@ -11,7 +11,7 @@ fi
 
 unset CDPATH PYTHONOPTIMIZE LIBECU_DIR SPEED_PI_HZ DYNAMICS_PORT NUMERIC_PROFILE
 unset LIBECU_OSC_BUFFER_SIZE LIBECU_FOC_DUTY_TELEMETRY TEST_BOARD_CURRENT_FILTER_HZ TEST_BOARD_DRIVE_LIMIT_A
-unset TEST_BOARD_BRAKE_LIMIT_A LIBECU_SPEED_PI_CURRENT_CAP
+unset LIBECU_SPEED_PI_CURRENT_CAP
 export LC_ALL=C QT_QPA_PLATFORM=offscreen PYTHONDONTWRITEBYTECODE=1
 
 tests=$(dirname -- "$(realpath -- "$0")")
@@ -78,13 +78,16 @@ for suite in test_*; do
             test_adc_scaling|test_foc|test_hall_monitor|test_open_loop) profiles float fixed ;;
             test_hall_handoff) profiles float fixed numeric-fixed ;;
             test_control)
-                profiles float fixed numeric-fixed scooter-fixed
+                profiles float fixed numeric-fixed scooter-fixed board-supply
                 run 'overload current cap' env LIBECU_SPEED_PI_CURRENT_CAP=1 bash ./run.sh scooter-fixed
                 run 'six-step disabled' bash ./run.sh float no-six-step
                 run 'open loop disabled' bash ./run.sh numeric-fixed no-open-loop
                 run 'closed-loop FOC only' bash ./run.sh scooter-fixed closed-foc
                 run '100 Hz, 256 OSC samples, duty telemetry off' env SPEED_PI_HZ=100 \
                     LIBECU_OSC_BUFFER_SIZE=256 LIBECU_FOC_DUTY_TELEMETRY=0 bash ./run.sh numeric-fixed
+                ;;
+            test_command_processor)
+                run '' bash ./run.sh
                 ;;
             test_speed_dynamics)
                 for port in STM32F410 STM32G431; do

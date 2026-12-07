@@ -64,6 +64,10 @@ inline void benchmarkNumericCores() {
     AdcCalibrationT<P> calibration;
     calibration.reference = number_v<P::Voltage, 33, 10>;
     calibration.shunt = number_v<P::ShuntResistance, 3, 1000>;
+    calibration.opamp_gain = number_v<P::Gain, 16>;
+    calibration.resolution_bits = 12;
+    calibration.divider_up_ohms = 169000;
+    calibration.divider_down_ohms = 18000;
     calibration.injected_sum = 2;
     adc.configure(calibration);
     for (unsigned phase = 0; phase < 3; ++phase) adc.setZero(phase, 409500, 100);

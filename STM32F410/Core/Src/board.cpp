@@ -32,7 +32,6 @@ bool uart_ready = false;
 uint32_t interrupt_depth = 0;
 uint32_t saved_primask = 0;
 int32_t zero_counts[3]{};
-bool readBrakeButton() { return HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) == GPIO_PIN_RESET; }
 constexpr int32_t CURRENT_TRIP_COUNTS =
     static_cast<int32_t>(libecu::Stm32Adc::INJECTED_SAMPLE_SUM * 25.0f * ihm08::SHUNT_OHMS *
                          ihm08::CURRENT_GAIN * 4095.0f / ihm08::ADC_REFERENCE);
@@ -236,7 +235,7 @@ extern "C" void board_adc_interrupt() {
     const uint32_t timing_entry_cycles = timing ?
         (entry_control & TIM_CR1_DIR ? TIM1->ARR - entry_count : TIM1->ARR + entry_count) : 0;
     // Protect every PWM frame using its original, unaveraged12-bit conversions.
-    if (controller && controller->getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL) {
+    if (controller && controller->getDriveMode() != libecu::DriveMode::NEUTRAL) {
         for (unsigned phase = 0; phase < 3; ++phase) {
             const int32_t delta = int32_t(adc_driver.getRawAdcValue(static_cast<libecu::PwmChannel>(phase)))
                                 - zero_counts[phase];
@@ -257,11 +256,12 @@ extern "C" void board_adc_interrupt() {
         controller->hallSensorInterruptHandler();
     }
 #endif
-    if (controller->getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL) {
+    if (controller->getDriveMode() != libecu::DriveMode::NEUTRAL) {
         if (adc_driver.readNativeBusVoltage() <
             libecu::constant<libecu::ActiveNumericProfile::Voltage>(ihm08::MIN_BUS_VOLTAGE)) trip(UNDERVOLTAGE);
     }
-    if (pwm_driver.faulted()) controller->setDriveProtection(true, false, true);
+    if (pwm_driver.faulted() && controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
+        controller->setDriveMode(libecu::DriveMode::NEUTRAL);
     if (controller->pwmInterruptHandler() && console->wantsCurrentSample()) {
         console->captureCurrentSample(controller->io());
     }
@@ -318,9 +318,6 @@ extern "C" void board_systick() {
     static uint32_t last_samples = 0;
     if (adc_running && !adc_driver.serviceRegular(time_us())) trip(ADC_FAILURE);
     if (!control_enabled) return;
-#ifdef THROTTLE_BRAKE_CONTROL
-    controller->setManualBrake(readBrakeButton());
-#endif
     const auto tick = libecu::ActiveTiming::nextSysTick(divider);
     if (tick != libecu::ControlTick::Service) {
         if (tick == libecu::ControlTick::SpeedPiOnly && !pwm_driver.faulted())
@@ -331,9 +328,10 @@ extern "C" void board_systick() {
     if (samples == last_samples) trip(ADC_FAILURE);
     last_samples = samples;
     const uint32_t temperature = adc_driver.getRawTemperatureAdcValue();
-    if (controller->getEffectiveDriveMode() != libecu::DriveMode::NEUTRAL &&
+    if (controller->getDriveMode() != libecu::DriveMode::NEUTRAL &&
         (temperature == 0 || temperature >= 4095)) trip(NTC_FAILURE);
-    if (pwm_driver.faulted()) controller->setDriveProtection(true, false, true);
+    if (pwm_driver.faulted() && controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
+        controller->setDriveMode(libecu::DriveMode::NEUTRAL);
     controller->update();
     control_tick = true;
 }
@@ -393,7 +391,7 @@ public:
         info_ = {ActiveTiming::CURRENT_HZ, ActiveTiming::SPEED_HZ, ihm08::NOMINAL_BUS_VOLTAGE,
                  ihm08::DEAD_TIME_NS, pwm_driver.getActualDeadTimeNs(), ihm08::MAX_DUTY,
                  ihm08::MAX_MODULATION, ihm08::MAX_BUS_VOLTAGE, ihm08::LOW_SIDE_CLAMPED_PWM,
-                 ihm08::CURRENT_FEEDBACK_FILTER_HZ};
+                 ihm08::CURRENT_FEEDBACK_FILTER_HZ, ihm08::MAX_DRIVE_CURRENT_A};
         CurrentSensorCalibration calibration{ihm08::SHUNT_OHMS, ihm08::CURRENT_GAIN, ihm08::ADC_REFERENCE, 12};
         calibration.injected_sample_sum = Stm32Adc::INJECTED_SAMPLE_SUM;
         VoltageSensorParameters voltage{float(ihm08::BUS_R_UP), float(ihm08::BUS_R_DOWN)};
@@ -455,20 +453,16 @@ public:
         }
         return ready;
     }
-    float readThrottle(float maximum) noexcept override { return numberCast<float>(readNativeThrottle()) * maximum; }
+    float readThrottle(float maximum) noexcept override { return adc_driver.convertAdcToThrottle(readPot()) * maximum; }
     ActiveNumericProfile::Duty readNativeThrottle() noexcept override {
-        ActiveNumericProfile::Duty value{};
-        readManualThrottle(value);
-        return value;
+        return adc_driver.convertNativeThrottle(readPot());
     }
-    bool readManualThrottle(ActiveNumericProfile::Duty& value) noexcept override {
-        if (pwm_driver.faulted() || !adc_driver.regularFresh(time_us())) return false;
-        value = adc_driver.convertNativeThrottle(adc_driver.readRawPotentiometer());
-        return true;
-    }
-    bool brakeEngaged() noexcept override { return readBrakeButton(); }
+    bool brakeEngaged() noexcept override { return HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_13) == GPIO_PIN_RESET; }
     [[noreturn]] void fail() noexcept override { Error_Handler(); while (true) {} }
 private:
+    uint32_t readPot() noexcept {
+        return pwm_driver.faulted() || !adc_driver.regularFresh(time_us()) ? 0 : adc_driver.readRawPotentiometer();
+    }
     BoardInfo info_{};
     uint32_t reported_faults_ = 0;
 };

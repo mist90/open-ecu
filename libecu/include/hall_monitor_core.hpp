@@ -5,6 +5,7 @@
 #define LIBECU_HALL_MONITOR_CORE_HPP
 
 #include "hall_fault.hpp"
+#include "motor_config.hpp"
 #include "control_timing.hpp"
 #include "numeric_profiles.hpp"
 #include "numeric_ops.hpp"
@@ -14,12 +15,12 @@ namespace libecu {
 
 template<class Profile>
 struct HallMonitorParamsT {
-    uint32_t decay_time_us = 500000;
+    uint32_t decay_time_us = motor_config::hall_decay_us;
     typename Profile::Count invalid_threshold{};
     uint8_t invalid_debounce = 1;
-    uint32_t invalid_persist_time_us = 300;
-    typename Profile::Fraction erratic_fraction = number<typename Profile::Fraction>(35, 100);
-    typename Profile::Count erratic_min_edges = number<typename Profile::Count>(10);
+    uint32_t invalid_persist_time_us = motor_config::hall_illegal_hold_us;
+    typename Profile::Fraction erratic_fraction = number<typename Profile::Fraction>(motor_config::hall_erratic_percent, 100);
+    typename Profile::Count erratic_min_edges = number<typename Profile::Count>(motor_config::hall_min_edges);
     bool require_drive_active = true;
 };
 
@@ -58,7 +59,7 @@ public:
         HallFault fault;
     };
 
-    explicit HallMonitorCore(Fraction erratic_fraction = number<Fraction>(35, 100)) noexcept {
+    explicit HallMonitorCore(Fraction erratic_fraction = Params{}.erratic_fraction) noexcept {
         static_assert(defaultWindowFits(), "Widen the Hall count format for this sampling rate");
         Params defaults{};
         defaults.erratic_fraction = erratic_fraction;
@@ -201,8 +202,8 @@ private:
     friend class HallMonitor;
     static constexpr bool defaultWindowFits() noexcept {
         if constexpr (std::is_same<Count, float>::value) return true;
-        else return uint64_t(FrequencyHz) <=
-                    2u * (uint64_t(std::numeric_limits<typename Count::StorageType>::max()) / Count::SCALE);
+        else return (uint64_t(FrequencyHz) * motor_config::hall_decay_us + 999999u) / 1000000u <=
+                    uint64_t(std::numeric_limits<typename Count::StorageType>::max()) / Count::SCALE;
     }
     static Count toCount(State state) noexcept {
         if constexpr (std::is_same<State, float>::value || std::is_same<Count, float>::value) {
