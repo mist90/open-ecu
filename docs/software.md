@@ -104,22 +104,27 @@ precedence over all three brakes; see the [board protection inputs](PORTING_GUID
 ## Speed-loop tuning
 
 **Mechanical feedback, 100 Hz.** The MOTOR_1 Hall IRQ timestamps real transitions.
-The speed service checks six consecutive sector intervals against the sectors accepted
-by the current interrupt. They span one electrical turn: signed mechanical RPS is
-`direction / (pole_pairs * elapsed_seconds)`. Use the PLL through 0.5 RPS, blend
-linearly up to 1 RPS, then use the period alone (thresholds use its magnitude).
+The speed service qualifies a full electrical turn against the sectors accepted
+by the current interrupt. By default, [fast low-speed feedback](#implemented-pll-angle-and-hall-speed)
+uses the latest sector when the turn takes at least 24 ms. At higher speeds,
+or on ports that keep full-turn feedback, signed
+mechanical RPS from the turn is `direction / (pole_pairs * elapsed_seconds)`.
+This full-turn path uses PLL speed through 0.5 RPS, blends linearly up to
+1 RPS and uses the period alone above it (thresholds use speed magnitude).
 A reversal, missing/invalid edge, IRQ-only bounce, stale window or implied speed over
 twice the motor maximum falls back to the PLL until there is a valid new turn.
 Duplicate IRQs do not refresh a timestamp.
 
-`in.velocity_feedback_rps` filters this estimate for the speed PI, its gain schedule
-and its rolling integral limit. `in.current_speed_rps` independently filters the
-original PLL speed for telemetry and guards. Both are signed relative to the effective drive direction and use
-`alpha = 0.5` per 10 ms. JK42 uses the PLL for both. See the
+`in.velocity_feedback_rps` supplies the speed PI and its rolling integral limit.
+The latest-sector sample bypasses the `alpha = 0.5` filter; full-turn and fallback
+samples use it. `in.current_speed_rps` independently filters the PLL speed for
+telemetry and guards. Both speeds are signed relative to the effective drive direction.
+JK42 uses the PLL for both. See the
 [period estimator](../libecu/include/hall_period_speed.hpp) and [signal ownership](CONTROL_IO.md).
 
-**Setpoint and error, 100 Hz.** MOTOR_1 ramps the requested speed at 4 RPS/s
-(0.04 RPS per tick). From the ramped target and measured speed, prepare one PI input:
+**Setpoint and error, 100 Hz.** MOTOR_1 raises the speed reference by up to 0.02 RPS
+per tick and lowers it by up to 0.01 RPS per tick. From the ramped target and
+measured speed, prepare one PI input:
 
 ```text
 e    = ramped_target - velocity_feedback_rps
@@ -132,10 +137,10 @@ gain. A sustained error passes in full as the mean catches up; there is no deadb
 For a large transient the correction is at most 0.21875 RPS. Both P and I use `e_PI`.
 
 **Speed PI, 1 kHz on STM32 by default.** Each PI tick reuses the latest shaped
-speed error, gains and integral limit:
+speed error and integral limit:
 
 ```text
-I = clamp(I + Ts*(Ki*e_PI + previous_Ki*previous_e_PI)/2, I_min, I_max)
+I = clamp(I + Ts*Ki*(e_PI + previous_e_PI)/2, I_min, I_max)
 requested = Kp*e_PI + I
 Iq* = clamp(requested, current_min, current_max)              # A in FOC
 I = clamp(I + Kb*Ts*(Iq* - requested), I_min, I_max)         # back-calculation
@@ -161,28 +166,18 @@ the rebase. On failure it returns `false` and keeps the previous gains.
 |---|---:|
 | Current output limits | -6 to +20 A on STM32F410 and STM32G431 with MOTOR_1 (motor ceiling +45 A, limited by the board) |
 | Speed-PI integral limits | -4 A to a rolling upper bound: 12 A through 0.125 RPS, then +16 A per RPS up to the current limit |
-| Command ramp | 4 rev/s² at the speed setpoint |
+| Normal speed setpoint | 2 rev/s² rising; 1 rev/s² falling |
+| Service-brake setpoint | 2 rev/s² toward zero from measured speed |
+| Speed-PI gains (all speeds) | Kp = 46 A/RPS, Ki = 20 A/(RPS·s) |
 | Speed-PI back-calculation gain | 2 / s |
-| Measured-speed LPF alpha | 0.5 per 10-ms measurement |
+| Measured-speed LPF alpha | 0.5 per 10-ms measurement; bypassed for qualified latest-sector PI feedback |
 | Target-speed LPF | Disabled |
 
-The [MOTOR_1 gain curve](../libecu/include/motor_config.hpp) is indexed by
-`abs(in.velocity_feedback_rps)`:
-
-| Filtered mechanical speed (RPS) | Kp (A/RPS) | Ki (A/(RPS·s)) |
-|---:|---:|---:|
-| 0.125 | 27.5 | 12 |
-| 1 | 11 | 3 |
-
-Both gains interpolate linearly between points and hold their endpoint values
-outside the table. For example, at either +6 or −6 RPS the pair is **11/3**.
-To change the calibration, list `{kp, ki, upper_rps}` points in strictly increasing
-speed order in `motor_config::speed_pi_curve`. Equal gains at adjacent points
-give a plateau. JK42BLS01 uses one point, `{0.025, 0.025, 0}`, for constant gains.
-The 100-Hz measurement selects the pair; intermediate PI ticks reuse it.
-The integral is stored in amperes and carries over across curve changes.
-An accepted [`AT+SPID`](AT_COMMANDS.md#speed-pi-parameters-atspid) write selects
-constant gains until reboot.
+The defaults `speed_pi_kp` and `speed_pi_ki` in
+[`motor_config.hpp`](../libecu/include/motor_config.hpp) apply at every signed
+wheel speed. All `MOTOR_1` ports use the same pair; JK42BLS01 uses **0.025/0.025**.
+There is no additional slew limiter on `Iq*` after the PI.
+[`AT+SPID`](AT_COMMANDS.md#speed-pi-parameters-atspid) can change the gains until reboot.
 
 ### How much positive current is available?
 
@@ -357,6 +352,45 @@ filter's per-tick bounds still affect behavior when the rate changes.
 
 Sources: [PLL core](../libecu/include/motor_pll_core.hpp),
 [Hall monitor](../libecu/include/hall_monitor_core.hpp).
+
+### Implemented: PLL angle and Hall speed
+
+Closed-loop FOC uses the PLL angle plus the motor's electrical offset at every
+speed, including while the PLL reacquires lock. Fast Hall feedback changes only
+the **mechanical speed** seen by the speed PI. At 1 mechanical RPS with 20 pole
+pairs, a Hall edge arrives every 8.3 ms but a full electrical turn takes 50 ms.
+Using the latest interval lets the PI react to a change in load before a new
+turn has elapsed.
+
+The 100 Hz service first validates eight same-direction Hall marks. If the
+six complete intervals span at least 24 ms (at most 2500 electrical RPM), it
+uses `dt = max(last_sector_interval, time_since_last_edge)` in seconds and
+returns `direction / (6 * pole_pairs * dt)` without additional low-pass
+filtering. An overdue edge therefore bounds the estimated speed; once the
+window expires, the filtered PLL fallback takes over. The PLL still runs on
+every qualified PWM frame. Neither its lock flag nor this speed selection
+switches the angle used by [FOC](../libecu/include/bldc_pwm_frame.hpp).
+
+### Alternative: sector-interpolated FOC angle (not implemented)
+
+The alternative keeps the same speed feedback and also uses Hall timing to
+guide the **electrical angle** at low speed. Two adjacent transitions in the
+same direction give a sector period. The angle advances toward the exit
+boundary of the current sector over that period, with correction limited to
+1.5 sectors per measured period. Without a new edge it stops at the boundary;
+after 20 ms it slews back to the sector centre. A reversal or a skipped sector
+does not provide a valid period for extrapolation.
+
+The handoff depends on **speed, not PLL lock**: the angle target switches to
+the running PLL above approximately 3500 electrical RPM on acceleration and
+back to Hall below 2500 on deceleration. The slew limit remains active through
+the handoff, so even at high speed an abrupt PLL correction need not be applied
+in a single frame. In a switching-bridge simulation at 1 mechanical RPS,
+removing a 1.11 N·m load produced a peak electrical angle error of 30° with
+speed-only feedback and 9° with angle interpolation; both retained PLL lock.
+This variant is not implemented in the firmware to preserve the PWM interrupt's
+execution-time budget and save memory. The speed-only variant adds no angle
+calculation to that interrupt.
 
 ## Six-step commutation
 

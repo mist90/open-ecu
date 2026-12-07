@@ -113,9 +113,10 @@ current regulation, Hall/PLL feedback, filtering and voltage limiting.
 ### Control Loop
 
 **Speed PI:** 1 kHz on both STM32 ports, driven by SysTick. Every 10 ms a
-service tick filters mechanical speed, advances the setpoint ramp and runs
-slow supervision. For `MOTOR_1` it also updates the PI gains and rolling
-integral bound. Between service ticks the PI uses the held error and the
+service tick measures mechanical speed, advances the setpoint ramp and runs
+slow supervision. For `MOTOR_1` it uses the latest qualified Hall sector at low
+speed and updates the rolling integral bound. Closed-loop FOC still uses the PLL angle.
+Between service ticks the PI uses the held error and the
 current loop's latest saturation sign to update the current demand.
 Foreground telemetry stays at 100 Hz. `-DSPEED_PI_HZ=100` selects the
 comparison rate without changing SysTick.
@@ -235,12 +236,8 @@ integer operations before starting its synthetic control loop.
 Motor parameters live in [`motor_config.hpp`](libecu/include/motor_config.hpp).
 STM32F410 selects the scooter (`MOTOR_1`); STM32G431 defaults to JK42BLS01 and
 accepts `./build.sh --platform STM32G431 --motor-1` or CMake `-DMOTOR_1=ON`.
-The scooter velocity PI uses **Kp/Ki = 27.5/12** up to 0.125 mechanical RPS
-and **11/3** from 1 RPS, interpolating between them using the magnitude of the
-filtered speed feedback. To tune the curve, edit the `{kp, ki, upper_rps}` points
-in `motor_config::speed_pi_curve` in increasing speed order. JK42BLS01 uses a
-single point, **0.025/0.025**, at every speed. Electrical calibration and board
-current limits are independent.
+The speed PI uses the same gains at every speed: **Kp/Ki = 46/20** on `MOTOR_1`
+and **0.025/0.025** on JK42BLS01. `AT+SPID` can retune the pair at runtime.
 See [speed-loop tuning](docs/software.md#speed-loop-tuning).
 
 Run the complete host test suite from `open-ecu/`:
@@ -253,7 +250,7 @@ Individual host regressions:
 - `tests/test_speed_dynamics/run.sh` — closed-loop PMSM speed steps and external brake pulses
 - `tests/test_hall_period_speed/run.sh` — Hall timing, missed edges, reversals and stale data
 - `tests/test_motor_calibration/run.sh` — independent d/q PI responses across speeds for both motors
-- `tests/test_pi_interface/run.sh` — gain tables, integral limits and float/fixed PI arithmetic
+- `tests/test_pi_interface/run.sh` — calibrated gains, rolling integral limits and float/fixed PI arithmetic
 - `tests/test_speed_pi_rate/run.sh` — matched 100/500-Hz speed PI with 100-Hz feedback
 - `tests/test_motor_alignment/run.sh` — both motors, both directions, PLL and discrete commutation
 - `tests/test_hall_handoff/run.sh` — physical Hall resynchronization after open-loop operation and parking

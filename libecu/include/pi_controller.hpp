@@ -96,9 +96,8 @@ public:
     }
 
     /** Tighten both actuator rails. Anti-windup must see the actually applied Iq*, including braking. */
-    template<bool SampledKi = false>
     Output updateBounded(Input error, int external_saturation, Output integral_ceiling,
-                         Output floor, Output ceiling, StepGain previous_ki_step = {}) noexcept {
+                         Output floor, Output ceiling) noexcept {
         floor = std::max(floor, asLimit(tuning_.output_low));
         ceiling = std::min(ceiling, asLimit(tuning_.output_high));
         const auto high = Accumulator(std::clamp(integral_ceiling, integralFloor(), integralCeiling()));
@@ -109,8 +108,7 @@ public:
             if (error < Input{} && floor > asLimit(tuning_.output_low) &&
                 (saturation_ < 0 || point_.output <= floor)) external_saturation = -1;
         }
-        return step<SampledKi>(error, {}, external_saturation, high, Accumulator(floor), Accumulator(ceiling),
-                               previous_ki_step);
+        return step(error, {}, external_saturation, high, Accumulator(floor), Accumulator(ceiling));
     }
 
 private:
@@ -126,23 +124,15 @@ private:
             return Output::fromRaw(static_cast<typename Output::StorageType>(limit.raw() >> shift));
         }
     }
-    template<bool SampledKi = false>
     Output step(Input setpoint, Input feedback, int external_saturation,
-                Accumulator integral_high, Accumulator output_low, Accumulator output_high,
-                StepGain previous_ki_step = {}) noexcept {
+                Accumulator integral_high, Accumulator output_low, Accumulator output_high) noexcept {
         const Input error = setpoint - feedback;
         const Accumulator proportional = multiplyTo<Accumulator>(tuning_.kp, error);
         const bool pushing_into_limit = (external_saturation > 0 && error > Input{}) ||
                                         (external_saturation < 0 && error < Input{});
         Accumulator next_integral = integral_;
         if (!pushing_into_limit) {
-            // A schedule change belongs to the new endpoint only. Constant gains
-            // retain the original single multiply and its exact fixed-point rounding.
-            if (SampledKi && previous_ki_step != tuning_.ki_step)
-                next_integral += multiplyTo<Accumulator>(tuning_.ki_step, error)
-                               + multiplyTo<Accumulator>(previous_ki_step, point_.error);
-            else
-                next_integral += multiplyTo<Accumulator>(tuning_.ki_step, error + point_.error);
+            next_integral += multiplyTo<Accumulator>(tuning_.ki_step, error + point_.error);
             next_integral = std::max(tuning_.integral_low, std::min(next_integral, integral_high));
         }
         const Accumulator requested = proportional + next_integral;
@@ -208,7 +198,6 @@ public:
     /** @brief Cheap individual reads for callers snapshotting gains/rails under an interrupt mask. */
     Gain proportionalGain() const noexcept { return tuning_.kp; }
     Gain integralGain() const noexcept { return tuning_.ki; }
-    StepGain integralStepGain() const noexcept { return tuning_.ki_step; }
     Output outputFloor() const noexcept { return asLimit(tuning_.output_low); }
     Output outputCeiling() const noexcept { return asLimit(tuning_.output_high); }
     Output integralFloor() const noexcept { return asLimit(tuning_.integral_low); }

@@ -1,5 +1,5 @@
 /** @file hall_period_speed.hpp
- * @brief Mechanical speed over one electrical turn. The carrier remains the sole Hall/PLL owner.
+ * @brief Mechanical speed from confirmed Hall periods. The carrier remains the sole Hall/PLL owner.
  */
 #ifndef LIBECU_HALL_PERIOD_SPEED_HPP
 #define LIBECU_HALL_PERIOD_SPEED_HPP
@@ -61,12 +61,15 @@ public:
     /** @brief Drop pre-reseed timestamps without touching the producer or clearing an array. */
     void discard() noexcept { oldest_ = written_.load(std::memory_order_relaxed); }
 
-    /** @brief Unmasked slow tick. PLL and result are signed in the physical Hall sequence. */
+    /** @brief Unmasked slow tick. PLL and result are signed in the physical Hall sequence.
+     * @param short_window If supplied, use the latest sector at low speed; set true only when it was used.
+     */
     template<class Profile, uint32_t CarrierHz>
     typename Profile::Speed select(Window w, uint32_t now, uint8_t poles, typename Profile::Speed max_speed,
-                                   typename Profile::Speed pll) noexcept {
+                                   typename Profile::Speed pll, bool* short_window = nullptr) noexcept {
         using Speed = typename Profile::Speed;
         using Fraction = typename Profile::Fraction;
+        if (short_window) *short_window = false;
         constexpr uint32_t frame_us = 1u + 999999u / CarrierHz;
         const uint32_t available = std::min(w.end - oldest_, CAPACITY);
         oldest_ = w.end - available;
@@ -94,6 +97,7 @@ public:
             } else return pll;
         }
         const uint32_t newest = edge.us;
+        const uint32_t latest_gap = newest - prev.us;
         uint32_t longest_gap = 0;
         // Seven confirmed same-direction crossings bound six complete sector intervals.
         // Their predecessor must also be a confirmed frame; an EXTI-only bounce cannot
@@ -122,7 +126,9 @@ public:
 
         // 2e6/(span*poles) <= 2*max_speed allows real overspeed. Reject implausible
         // turns before dividing, even if their quotient wouldn't fit the Speed format.
-        const uint32_t pole_us = span * poles; // At most 6 * 50000 * 255: fits int32.
+        // At or below 2500 electrical RPM the six intervals span at least 24 ms.
+        const bool use_latest = short_window && span >= 24000;
+        const uint32_t pole_us = (use_latest ? 6 * std::max(latest_gap, now - newest) : span) * poles;
         if constexpr (std::is_same_v<Speed, float>) {
             if (!(max_speed * pole_us >= 1000000.f)) return pll;
         } else {
@@ -134,6 +140,10 @@ public:
         }
         using Hertz = std::conditional_t<std::is_same_v<Speed, float>, float, FixedPointType<0>>;
         const Speed magnitude = divideByInteger<Speed>(number_v<Hertz, 2000000>, pole_us);
+        if (use_latest) {
+            *short_window = true;
+            return sign > 0 ? magnitude : -magnitude;
+        }
         if (magnitude <= number_v<Speed, 1, 2>) return pll;
         const Speed candidate = sign > 0 ? magnitude : -magnitude;
         if (magnitude >= number_v<Speed, 1>) return candidate;

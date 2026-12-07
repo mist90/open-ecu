@@ -52,6 +52,7 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     motor_params.max_temperature_c = BLDC_MAX_TEMPERATURE;
     motor_params.max_speed_rps = BLDC_MAX_SPEED;
     motor_params.acceleration_rate = BLDC_MAX_ACCELERATION;  // RPS/s
+    motor_params.deceleration_rate = BLDC_MAX_DECELERATION;
     motor_params.shape_velocity_error = libecu::motor_config::velocity_error_band_rps > 0;
     motor_params.target_speed_lpf_alpha = 0.0f;  // LPF smoothing for noisy potentiometer input
     motor_params.measured_speed_lpf_alpha = 0.5f; // LPF smoothing for noisy velocity measurement
@@ -60,9 +61,7 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
     // about nine PWM cycles after a commutation on this motor. Six covers the
     // bulk of the transient without holding the duty for much of a short sector.
     motor_params.current_blanking_cycles = 6;
-    motor_params.schedule_speed_pi = libecu::motor_config::schedule_speed_pi;
-    constexpr auto startup_gains = libecu::motor_config::speed_pi_curve[0];
-    motor_params.speed_pi = {startup_gains.kp, startup_gains.ki};
+    motor_params.speed_pi = {libecu::motor_config::speed_pi_kp, libecu::motor_config::speed_pi_ki};
     motor_params.speed_pi.integral_max = std::min(board_info.max_drive_current_a,
                                                  libecu::motor_config::speed_integral_max_a);
     motor_params.speed_pi.integral_min = -4.0f;

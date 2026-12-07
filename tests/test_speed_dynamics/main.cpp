@@ -39,6 +39,7 @@ constexpr unsigned bus_code = unsigned(.5 + double(ihm08::NOMINAL_BUS_VOLTAGE) /
 static_assert(bus_code > 0 && bus_code < adc_max);
 static_assert(slow == 100 && sectors == 120 && Hz % systick == 0 && systick % 500 == 0);
 unsigned tick;
+unsigned pll_lock_losses;
 void need(bool ok, const char* message) {
     if (!ok) {
         std::fprintf(stderr, "tick %u: %s\n", tick, message);
@@ -98,12 +99,11 @@ MotorControlParams params() {
     p.max_duty_cycle = max_duty;
     p.max_voltage = ihm08::MAX_BUS_VOLTAGE;
     p.algorithm = DriveAlgorithm::FOC;
-    p.acceleration_rate = motor_config::soft_start_rps2;
+    p.acceleration_rate = BLDC_MAX_ACCELERATION;
+    p.deceleration_rate = BLDC_MAX_DECELERATION;
     p.shape_velocity_error = motor_config::velocity_error_band_rps > 0;
     p.measured_speed_lpf_alpha = .5f;
-    p.schedule_speed_pi = motor_config::schedule_speed_pi;
-    const auto& initial = motor_config::speed_pi_curve[0];
-    p.speed_pi = {initial.kp, initial.ki, p.max_current, p.min_current,
+    p.speed_pi = {motor_config::speed_pi_kp, motor_config::speed_pi_ki, p.max_current, p.min_current,
                   std::min(p.max_current, motor_config::speed_integral_max_a), -4, 2};
     p.foc_current_regulator = {motor_config::foc_d_current_pi, motor_config::foc_q_current_pi};
     p.foc.max_duty_cycle = p.max_duty_cycle;
@@ -151,9 +151,13 @@ enum Scene {
     From5,
     HoldPulse,
     Sweep,
-    CurrentPi
+    CurrentPi,
+    From9To4,
+    From9To5,
+    HallLoadStep
 };
-const char* labels[] = {"quiet", "pulse", "3to4", "5to4", "hold-pulse", "sweep", "current-pi"};
+const char* labels[] = {"quiet", "pulse", "3to4", "5to4", "hold-pulse", "sweep",
+                        "current-pi", "9to4", "9to5", "hall-load"};
 
 enum class BrakeProfile { Off, Step, Triangle };
 struct LoadWindow {
@@ -223,7 +227,7 @@ struct PiWindowMetrics {
 };
 
 void run(double kg, const MotorControlParams& tuning, Scene scene, double initial, FILE* trace,
-         double peak_load_nm = extra_nm) {
+         double peak_load_nm = extra_nm, float step_rate = BLDC_MAX_DECELERATION) {
     tick = 0;
     Drive io;
     Wheel wheel(kg, initial);
@@ -234,23 +238,40 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
     motor.setDriveMode(DriveMode::FORWARD);
     const auto& state = motor.io();
     unsigned divider = systick / slow - 1;
-    const unsigned pre = scene == From3 || scene == From5 || scene == HoldPulse ? 140 * Hz : 0;
+    const bool step_down = scene == From9To4 || scene == From9To5;
+    const bool hall_load = scene == HallLoadStep;
+    const bool rolling = scene == From3 || scene == From5 || scene == HoldPulse;
+    const unsigned pre = (hall_load ? 40 : step_down ? 22 : (rolling ? 140 : 0)) * Hz;
     const unsigned length = scene == Sweep ? 100 : 20;
     const bool study = scene == CurrentPi;
     unsigned plateau = 0, window = 0, frame = 0;
     PiWindowMetrics stats;
     double last_target = -1;
-    const bool check_curve = scene == Sweep && tuning.schedule_speed_pi;
     bool saw_high_speed = false;
+    bool locked_entry = step_down;
     for (; study ? plateau < std::size(pi_speeds) : tick < pre + length * Hz; ++tick) {
         constexpr double plateaus[] = {.5, 1, 2, 3, 4, 5, 6, 7, 8, 9};
-        const double target = study                          ? pi_speeds[plateau]
+        const double target = hall_load                      ? 1.
+                              : study                        ? pi_speeds[plateau]
                               : scene == Sweep               ? plateaus[tick / (10 * Hz)]
+                              : step_down && tick < pre      ? 9.
+                              : scene == From9To5            ? 5.
                               : tick < pre && scene == From3 ? 3.
                               : tick < pre && scene == From5 ? 5.
                                                              : 4.;
         const bool pulse = (scene == Pulse || scene == HoldPulse) && tick >= pre + 10 * Hz && tick < pre + 12 * Hz;
-        const double load = study ? pi_windows[window].brake(frame, peak_load_nm) : (pulse ? extra_nm : 0.);
+        const bool loaded = hall_load ? tick < pre || tick >= pre + 8 * Hz : pulse;
+        const double load = study ? pi_windows[window].brake(frame, peak_load_nm) : (loaded ? extra_nm : 0.);
+        if (step_down && tick >= pre - Hz && tick < pre)
+            locked_entry &= std::abs(wheel.n - 9.) < .1 && state.out.pll.nativeInfo().is_sync;
+        if (tick == pre) {
+            pll_lock_losses = 0;
+            if (step_down) {
+                if (step_rate != tuning.deceleration_rate) motor.setAccelerationRate(step_rate);
+                need(motor.getParams().deceleration_rate == step_rate, "step-down rate is not representable");
+                io.peak_phase_a = 0;
+            }
+        }
         if (target != last_target) {
             motor.setTargetSpeed(float(target));
             last_target = target;
@@ -263,17 +284,14 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
                 motor.updateSpeedPi();
             const float request = numberCast<float>(state.in.target_current);
             need(request >= BLDC_MIN_CURRENT && request <= drive_limit_a, "current-command rail");
-            if (!study && trace && tick >= pre && tick % (Hz / 500) == 0) {
+            if (trace && !study && tick >= pre && tick % (Hz / 500) == 0) {
                 float kp{}, ki{};
                 motor.getSpeedPiGains(kp, ki);
                 const float feedback = numberCast<float>(state.in.velocity_feedback_rps);
-                const float speed = std::abs(feedback);
-                if (check_curve && speed >= 1.f) {
-                    need(kp == 11.f && ki == 3.f, "MOTOR_1 running gains must stay constant from 1 RPS");
-                    saw_high_speed |= speed > 7.f;
-                }
+                need(kp == tuning.speed_pi.kp && ki == tuning.speed_pi.ki, "speed PI gains changed in motion");
+                saw_high_speed |= feedback > 7.f;
                 std::fprintf(trace, "%g,%.3g,%.3g,%s,%u,%.2f,%.6f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,%.7f,"
-                             "%d,%.7f,%.7f,%.7f,%.7f,%.7f\n",
+                             "%d,%.7f,%.7f,%.7f,%.7f,%.7f,%d,%u\n",
                              kg, double(tuning.speed_pi.kp), double(tuning.speed_pi.ki), labels[scene],
                              (tick - pre) / (Hz / 500) * 2, target,
                              load, wheel.n, feedback,
@@ -283,7 +301,8 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
                              numberCast<float>(state.out.electrical.i_q), wheel.iq, io.peak_phase_a,
                              int(state.out.electrical.current_pi_saturation),
                              numberCast<float>(state.out.electrical.i_d), numberCast<float>(state.out.electrical.v_d),
-                             numberCast<float>(state.out.electrical.v_q), double(kp), double(ki));
+                             numberCast<float>(state.out.electrical.v_q), double(kp), double(ki),
+                             int(locked_entry), pll_lock_losses);
             }
         }
         const int prev = wheel.sector();
@@ -298,6 +317,14 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
         need(motor.pwmInterruptHandler() && io.enabled && motor.getEffectiveDriveMode() == DriveMode::FORWARD,
              "unexpected park");
         need(std::isfinite(wheel.n) && std::abs(wheel.n) <= BLDC_MAX_SPEED, "unbounded wheel");
+        if (hall_load) {
+            if (tick >= pre && tick < pre + 8 * Hz) need(!pll_lock_losses, "PLL loss after unloading at 1 RPS");
+            if ((tick >= pre - 3 * Hz && tick < pre) ||
+                (tick >= pre + 5 * Hz && tick < pre + 8 * Hz) || tick >= pre + 17 * Hz) {
+                need(std::abs(wheel.n - 1.) <= .02 && state.out.pll.nativeInfo().is_sync,
+                     "did not hold 1 RPS with load, after release, or after reloading");
+            }
+        }
         if (study) {
             stats.sample(motor, wheel, load, tuning);
             if (++frame == pi_windows[window].seconds * Hz) {
@@ -312,7 +339,10 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
             }
         }
     }
-    if (check_curve) need(saw_high_speed, "filtered wheel feedback did not reach the high-speed test range");
+    const bool calibrated = tuning.speed_pi.kp == motor_config::speed_pi_kp &&
+                            tuning.speed_pi.ki == motor_config::speed_pi_ki;
+    if (scene == Sweep && calibrated)
+        need(saw_high_speed, "filtered wheel feedback did not reach the high-speed test range");
     motor.setDriveMode(DriveMode::NEUTRAL);
     need(!io.enabled && state.in.target_current == ActiveNumericProfile::Current{},
          "park did not clear torque");
@@ -365,13 +395,23 @@ uint32_t time_us() {
 extern "C" void disable_interrupts() {}
 extern "C" void enable_interrupts() {}
 
+void libecu::recordPllPhaseReset(bool lost_sync) noexcept {
+    if (lost_sync) ++pll_lock_losses;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--hall-load") == 0) {
+        run(0., params(), HallLoadStep, .13, nullptr);
+        std::puts("Fast Hall speed at 1 RPS: loaded entry, release, and reload passed");
+        return 0;
+    }
     if (argc > 1 && std::strcmp(argv[1], "--current-pi") == 0)
         return currentPiStudy(argc, argv);
+    const bool only_step_down = argc == 4 && std::strcmp(argv[1], "--step-down") == 0;
     if (argc != 2 && argc != 4)
         return 2;
     auto tuning = params();
-    if (argc == 4) {
+    if (argc == 4 && !only_step_down) {
         const auto gain = [](const char* s) {
             char* end = nullptr;
             const float g = std::strtof(s, &end);
@@ -380,17 +420,21 @@ int main(int argc, char** argv) {
         };
         tuning.speed_pi.kp = gain(argv[2]);
         tuning.speed_pi.ki = gain(argv[3]);
-        tuning.schedule_speed_pi = false;
     }
-    FILE* trace = std::fopen(argv[1], "w");
+    const float step_rate = only_step_down ? float(nonnegative(argv[2])) : tuning.deceleration_rate;
+    FILE* trace = std::fopen(only_step_down ? argv[3] : argv[1], "w");
     if (!trace)
         return 1;
     std::fputs("kg,kp,ki,scene,ms,target_rps,brake_nm,wheel_rps,feedback_rps,monitor_rps,pll_rps,request_A,"
                "measured_iq_A,torque_iq_A,peak_phase_A,voltage_saturation,measured_id_A,vd_V,vq_V,"
-               "effective_kp,effective_ki\n", trace);
-    for (double kg : {0., 80.})
-        for (auto scene : {Quiet, Pulse, From3, From5, HoldPulse, Sweep})
-            if (scene != Sweep || kg == 0.)
-                run(kg, tuning, scene, .13, trace);
+               "effective_kp,effective_ki,locked_9rps_entry,pll_lock_losses\n", trace);
+    if (!only_step_down) {
+        for (double kg : {0., 80.})
+            for (auto scene : {Quiet, Pulse, From3, From5, HoldPulse, Sweep})
+                if (scene != Sweep || kg == 0.)
+                    run(kg, tuning, scene, .13, trace);
+    }
+    for (auto scene : {From9To4, From9To5})
+        run(0., tuning, scene, .13, trace, extra_nm, step_rate);
     need(std::fclose(trace) == 0, "trace write");
 }

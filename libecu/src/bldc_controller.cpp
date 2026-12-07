@@ -6,11 +6,13 @@
 #include "../include/bldc_controller.hpp"
 #include "../include/critical_section.hpp"
 #include "../include/motor_config.hpp"
-#include "../include/speed_pi_schedule.hpp"
 #include <algorithm>
 #include <cmath>
 
 #define BLDC_NUM_PHASES           3        ///< Number of phases in BLDC motor
+#ifndef LIBECU_FAST_HALL_SPEED
+#define LIBECU_FAST_HALL_SPEED 1
+#endif
 
 namespace libecu {
 namespace {
@@ -82,7 +84,8 @@ LIBECU_SLOW_PATH BldcController::BldcController(
     }
     params_.foc = foc_params;
     Profile::PllSpeed max_electrical_speed{};
-    Speed acceleration{};
+    if (params_.deceleration_rate == 0.0f) params_.deceleration_rate = params_.acceleration_rate;
+    Speed acceleration{}, deceleration{};
     parameters_valid_ =
         params.num_poles > 0 && !(params.num_poles & 1) &&
         tryNumber(params.max_speed_rps * params.num_poles * BLDC_NUM_PHASES, max_electrical_speed) &&
@@ -98,6 +101,7 @@ LIBECU_SLOW_PATH BldcController::BldcController(
         tryNumber(params_.measured_speed_lpf_alpha, limits_.speed_alpha) &&
         tryNumber(params_.measured_current_lpf_alpha, limits_.current_alpha) &&
         tryNumber(params_.acceleration_rate, acceleration) &&
+        tryNumber(params_.deceleration_rate, deceleration) && deceleration >= Speed{} &&
 #if LIBECU_ENABLE_OPEN_LOOP
         MotorField::prepareSpeed(limits_.max_speed, params_.num_poles, io_.in.field_rate) &&
 #else
@@ -106,7 +110,7 @@ LIBECU_SLOW_PATH BldcController::BldcController(
         foc_.setParams(foc_params) &&
         foc_.setCurrentPiGains(params_.foc_current_regulator);
     acceleration_step_ = divideByInteger<Accumulator>(acceleration, ActiveTiming::SPEED_HZ);
-    acceleration_enabled_ = acceleration > Speed{};
+    deceleration_step_ = divideByInteger<Accumulator>(deceleration, ActiveTiming::SPEED_HZ);
 #if LIBECU_ENABLE_OPEN_LOOP
     io_.in.field_rate = {};
 #endif
@@ -184,8 +188,10 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
 #endif
     Speed speed_rps = divideByInteger<Speed>(speed_steps_s, params_.num_poles * BLDC_NUM_PHASES);
 #if LIBECU_HALL_PERIOD_SPEED
+    bool short_window = false;
     Speed feedback = hall_period_.select<Profile, ActiveTiming::CURRENT_HZ>(
-        observation.window, time_us(), params_.num_poles, limits_.max_speed, speed_rps);
+        observation.window, time_us(), params_.num_poles, limits_.max_speed, speed_rps,
+        LIBECU_FAST_HALL_SPEED ? &short_window : nullptr);
 #endif
     const bool reverse = io_.in.drive_mode == DriveMode::REVERSE;
     const bool invert_history = reverse != velocity_sample_reverse_;
@@ -197,7 +203,7 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
     };
     speed_rps = filter(speed_rps, io_.in.current_speed_rps);
 #if LIBECU_HALL_PERIOD_SPEED
-    feedback = filter(feedback, io_.in.velocity_feedback_rps);
+    feedback = short_window ? (reverse ? -feedback : feedback) : filter(feedback, io_.in.velocity_feedback_rps);
     __asm__ volatile("" : : "m"(feedback), "m"(speed_rps) : "memory");
 #else
     const Speed feedback = speed_rps;
@@ -247,7 +253,7 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
     // 5 RPS: parked target current settled at 3.2 A and held, and the next
     // FORWARD applied it as a step - 3.1 A into a stationary rotor inside
     // 40 ms. Releasing from 12 RPS reached the 9.4 A the throttle logs show.
-    if (updateBraking(true)) return;
+    if (updateBraking()) return;
     if (brake_coasting_) {
         CriticalSection lock;
         if (brake_coasting_ && !driveProtectionActive() && wheelStopped()) parkFromCarrier();
@@ -304,7 +310,7 @@ LIBECU_SLOW_PATH void BldcController::update() noexcept
     }
     speed_pi_ready_ = true;
     // The slow tick includes exactly one PI step, with a new speed measurement.
-    stepSpeedPi(true);
+    stepSpeedPi();
 }
 
 #if LIBECU_SPEED_PI_CURRENT_CAP
@@ -325,11 +331,11 @@ LIBECU_SLOW_PATH void BldcController::updateProtectionCap(bool limiting) noexcep
 }
 #endif
 LIBECU_SLOW_PATH void BldcController::updateSpeedPi() noexcept {
-    if (updateBraking(false)) return;
-    stepSpeedPi(false);
+    if (updateBraking()) return;
+    stepSpeedPi();
 }
 
-LIBECU_SLOW_PATH void BldcController::stepSpeedPi(bool new_speed_sample) noexcept {
+LIBECU_SLOW_PATH void BldcController::stepSpeedPi() noexcept {
     if (!speed_pi_ready_) return;
     if (io_.in.drive_mode == DriveMode::NEUTRAL) {
         // A carrier park interrupted the slow preparation before it marked the frame ready.
@@ -353,23 +359,8 @@ LIBECU_SLOW_PATH void BldcController::stepSpeedPi(bool new_speed_sample) noexcep
     }
     const auto integral = rolling_limit ? speed_integral_ceiling_ :
         pi_speed_controller_.native().integralCeiling();
-    publishSpeedPiOutput(boundedSpeedPi(speed_pi_error_, saturation, integral, floor, ceiling, new_speed_sample));
-}
-
-LIBECU_SLOW_PATH BldcController::SpeedPi::Output BldcController::boundedSpeedPi(
-    SpeedPi::Input error, int saturation, SpeedPi::Output integral, SpeedPi::Output floor,
-    SpeedPi::Output ceiling, bool new_sample) noexcept {
-    if constexpr (motor_config::schedule_speed_pi) {
-        const auto previous_ki_step = pi_speed_controller_.native().integralStepGain();
-        if (new_sample && params_.schedule_speed_pi) {
-            const auto feedback = numberCast<SpeedPi::Input>(io_.in.velocity_feedback_rps);
-            pi_speed_controller_.applySampleGains(motor_config::scheduledSpeedGains<SpeedPi::Kernel>(feedback));
-        }
-        return pi_speed_controller_.updateNativeBounded<true>(error, saturation, integral, floor, ceiling,
-                                                              previous_ki_step);
-    } else {
-        return pi_speed_controller_.updateNativeBounded(error, saturation, integral, floor, ceiling);
-    }
+    publishSpeedPiOutput(pi_speed_controller_.updateNativeBounded(
+        speed_pi_error_, saturation, integral, floor, ceiling));
 }
 
 LIBECU_SLOW_PATH void BldcController::publishSpeedPiOutput(SpeedPi::Output output) noexcept {
@@ -744,7 +735,7 @@ void BldcController::setProtectionBits(uint8_t mask, uint8_t value) noexcept {
     }
 }
 
-LIBECU_SLOW_PATH bool BldcController::updateBraking(bool new_speed_sample) noexcept {
+LIBECU_SLOW_PATH bool BldcController::updateBraking() noexcept {
     const uint8_t handles = (service_brake_requested_ ? ServiceBrake : 0) |
                             (manual_brake_requested_ ? ManualBrake : 0);
     if ((protection_ & handle_flags) != handles) setProtectionBits(handle_flags, handles);
@@ -799,9 +790,9 @@ LIBECU_SLOW_PATH bool BldcController::updateBraking(bool new_speed_sample) noexc
         if (!active) pi_speed_controller_.reset();
         reference = active ? std::max(Speed{}, io_.in.target_speed_rps - decrement) : measured;
         const int saturation = io_.out.electrical.current_pi_saturation;
-        amps = numberCast<Current>(boundedSpeedPi(numberCast<SpeedPi::Input>(measured - reference),
-            backwards ? saturation : -saturation, numberCast<SpeedPi::Output>(limits_.max_current), {},
-            numberCast<SpeedPi::Output>(amps), !active || new_speed_sample));
+        amps = numberCast<Current>(pi_speed_controller_.updateNativeBounded(
+            numberCast<SpeedPi::Input>(measured - reference), backwards ? saturation : -saturation,
+            numberCast<SpeedPi::Output>(limits_.max_current), {}, numberCast<SpeedPi::Output>(amps)));
     }
     __asm__ volatile("" : : "m"(amps) : "memory");
     CriticalSection lock;
@@ -834,8 +825,9 @@ void BldcController::setAccelerationRate(float rate_rps2) noexcept
     __asm__ volatile("" : : "m"(step) : "memory");
     CriticalSection cs;
     params_.acceleration_rate = rate_rps2;
+    params_.deceleration_rate = rate_rps2;
     acceleration_step_ = step;
-    acceleration_enabled_ = rate > Speed{};
+    deceleration_step_ = step;
     // limited_target_speed_ is deliberately left alone: it is where the ramp
     // has got to so far, and resetting it to the raw target would turn a change
     // of rate limit into the very step the limiter exists to prevent.
@@ -864,7 +856,6 @@ LIBECU_SLOW_PATH bool BldcController::setSpeedPi(float kp, float ki) noexcept
         pi_speed_controller_.applyGains(kp, ki, gains, integral);
         params_.speed_pi.kp = kp;
         params_.speed_pi.ki = ki;
-        params_.schedule_speed_pi = false;
     };
 
     Kernel::OperatingPoint point;
@@ -998,20 +989,10 @@ bool BldcController::setPllGains(float kp, float ki) noexcept {
 }
 
 void BldcController::getSpeedPiGains(float& kp, float& ki) const noexcept {
-    SpeedPi::Kernel::Gain p, i;
-    {
-        CriticalSection cs;
-        if (!motor_config::schedule_speed_pi || !params_.schedule_speed_pi) {
-            const PiParameters& configured = pi_speed_controller_.getParameters();
-            kp = configured.kp;
-            ki = configured.ki;
-            return;
-        }
-        p = pi_speed_controller_.native().proportionalGain();
-        i = pi_speed_controller_.native().integralGain();
-    }
-    kp = numberCast<float>(p);
-    ki = numberCast<float>(i);
+    CriticalSection cs;
+    const PiParameters& configured = pi_speed_controller_.getParameters();
+    kp = configured.kp;
+    ki = configured.ki;
 }
 
 void BldcController::getCurrentPiGains(float& kp, float& ki) const noexcept {
@@ -1041,11 +1022,9 @@ void BldcController::start() noexcept
     if (io_.in.is_running) return;
     invalidateCurrentMonitor();
     speed_pi_ready_ = false;
-    if constexpr (motor_config::schedule_speed_pi) {
-        if (params_.schedule_speed_pi && io_.in.control_mode == ControlMode::CLOSED_LOOP_VELOCITY) {
-            pi_speed_controller_.reset();
-            io_.in.target_current = {};
-        }
+    if (io_.in.control_mode == ControlMode::CLOSED_LOOP_VELOCITY) {
+        pi_speed_controller_.reset();
+        io_.in.target_current = {};
     }
     io_.in.is_running = true;
     velocity_ramp_needs_seed_ = true;
@@ -1173,16 +1152,11 @@ void BldcController::applyAccelerationLimit(Speed target_speed) noexcept
     }
 
     // Stage 2: Slew rate limiter
-    if (!acceleration_enabled_) {
-        limited_target_speed_ = numberCast<Accumulator>(filtered_target_speed_);
-        return;
-    }
-
     const Accumulator target = numberCast<Accumulator>(filtered_target_speed_);
     const Accumulator speed_diff = target - limited_target_speed_;
-    const Accumulator max_change = acceleration_step_;
+    const Accumulator max_change = speed_diff < Accumulator{} ? deceleration_step_ : acceleration_step_;
 
-    if (numericAbs(speed_diff) <= max_change) {
+    if (max_change <= Accumulator{} || numericAbs(speed_diff) <= max_change) {
         limited_target_speed_ = target;
     } else if (speed_diff > Accumulator{}) {
         limited_target_speed_ += max_change;

@@ -25,7 +25,6 @@ constexpr unsigned SECONDS = 40, TAIL_SECONDS = 5;
 constexpr double TARGET_RPS = 155.0 / 60.0, TURN = 6.2831853071795864769;
 constexpr double DT = 1.0 / CARRIER_HZ, RADIUS_M = 0.760 / TURN;
 constexpr double KT = 1.5 * (BLDC_NUM_POLES / 2) * BLDC_KE_V_S_PER_RAD_E;
-constexpr auto& initial_gains = motor_config::speed_pi_curve[0];
 static_assert(CARRIER_HZ == 16000 && SYSTICK_HZ == 500 && SLOW_HZ == 100 && CARRIER_HZ % SYSTICK_HZ == 0);
 static_assert(SECTORS == 120 && BLDC_MAX_CURRENT == 45 && BLDC_MIN_CURRENT == -6);
 
@@ -58,11 +57,11 @@ MotorControlParams parameters() {
     p.max_temperature_c = BLDC_MAX_TEMPERATURE;
     p.algorithm = DriveAlgorithm::FOC;
     p.useInverseCommTable = BLDC_INVERTION;
-    p.acceleration_rate = motor_config::soft_start_rps2;
-    p.schedule_speed_pi = motor_config::schedule_speed_pi;
+    p.acceleration_rate = BLDC_MAX_ACCELERATION;
+    p.deceleration_rate = BLDC_MAX_DECELERATION;
     p.shape_velocity_error = motor_config::velocity_error_band_rps > 0;
     p.measured_speed_lpf_alpha = 0.5f;
-    p.speed_pi = {initial_gains.kp, initial_gains.ki, BLDC_MAX_CURRENT, BLDC_MIN_CURRENT,
+    p.speed_pi = {motor_config::speed_pi_kp, motor_config::speed_pi_ki, BLDC_MAX_CURRENT, BLDC_MIN_CURRENT,
                   motor_config::speed_integral_max_a, -4, 2};
     return p;
 }
@@ -100,6 +99,17 @@ struct Metrics {
     double wheel10 = 0, feedback10 = 0, wheel200 = 0, feedback200 = 0, hall200 = 0;
     double max_speed = 0, t10 = -1, t90 = -1, tail_min = 1e9, tail_max = -1e9, tail_sum = 0;
     double tail_feedback_sum = 0;
+
+    bool holdsTarget(const char* load) const {
+        constexpr unsigned count = TAIL_SECONDS * SLOW_HZ;
+        const double feedback_error = std::abs(tail_sum / count - tail_feedback_sum / count);
+        if (tail_min >= 0.98 * TARGET_RPS && tail_max <= 1.02 * TARGET_RPS && feedback_error < 0.05)
+            return true;
+        std::fprintf(stderr, "FAIL %u Hz %s: final %u s wheel %.2f..%.2f rpm (limit %.2f..%.2f), "
+                     "mean feedback error %.5f RPS (limit <0.05)\n", PI_HZ, load, TAIL_SECONDS,
+                     60 * tail_min, 60 * tail_max, 60 * 0.98 * TARGET_RPS, 60 * 1.02 * TARGET_RPS, feedback_error);
+        return false;
+    }
 
     void add(unsigned k, Sample s) {
         const auto past = [&](unsigned lag) { return history[(k - lag) % history.size()]; };
@@ -144,7 +154,7 @@ Metrics run(double mass_kg, FILE* trace) {
     require(motor.setPllGains(BLDC_PLL_KP, BLDC_PLL_KI) && motor.initialize(), "scooter controller setup");
     float kp, ki;
     motor.getSpeedPiGains(kp, ki);
-    require(kp == initial_gains.kp && ki == initial_gains.ki, "wrong standstill speed gains");
+    require(kp == motor_config::speed_pi_kp && ki == motor_config::speed_pi_ki, "wrong standstill speed gains");
     motor.start();
     motor.setDriveMode(DriveMode::FORWARD);
     motor.setTargetSpeed(float(TARGET_RPS));
@@ -172,12 +182,14 @@ Metrics run(double mass_kg, FILE* trace) {
                 mid_changes += state.target_current != before;
                 require(state.velocity_feedback_rps == feedback, "intermediate tick refreshed slow feedback");
             }
+            motor.getSpeedPiGains(kp, ki);
+            require(kp == motor_config::speed_pi_kp && ki == motor_config::speed_pi_ki,
+                    "speed PI gains changed between launch and the end of the hold");
         }
         const float request = state.target_current.toFloat();
         require(request >= BLDC_MIN_CURRENT && request <= BLDC_MAX_CURRENT, "current request outside scooter rails");
         // Common 2-ms trace grid for both rates, after any update, BEFORE advancing the plant.
         if (trace && carrier_tick % (CARRIER_HZ / SYSTICK_HZ) == 0) {
-            motor.getSpeedPiGains(kp, ki);
             std::fprintf(trace, "%u,%s,%g,%g,%.3f,%.8f,%.8f,%d,%.8f,%.8f\n", PI_HZ, load,
                          kp, ki, carrier_tick * DT, plant.speed,
                          state.velocity_feedback_rps.toFloat(), plant.sector, request, plant.iq);
@@ -199,15 +211,9 @@ Metrics run(double mass_kg, FILE* trace) {
             "controller fault or unexpected park");
     require(m.t90 > m.t10 && m.t10 >= 0, "10-90% speed crossing missing");
     const double tail_mean = m.tail_sum / (TAIL_SECONDS * SLOW_HZ);
-    require(m.tail_min >= 0.98 * TARGET_RPS && m.tail_max <= 1.02 * TARGET_RPS,
-            "wheel speed did not stay within 2% of 155 rpm over the final five seconds");
-    require(std::abs(tail_mean - m.tail_feedback_sum / (TAIL_SECONDS * SLOW_HZ)) < 0.05,
-            "late mean Hall feedback lost the moving wheel");
     require(PI_HZ == SLOW_HZ || mid_changes > 0, "no intermediate PI command reached the plant");
-    motor.getSpeedPiGains(kp, ki);
-    require(kp == 11.f && ki == 3.f, "settled 155 rpm must use the running gains held from 1 RPS up");
     std::printf("%u,%s,%g,%g,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
-                PI_HZ, load, initial_gains.kp, initial_gains.ki,
+                PI_HZ, load, kp, ki,
                 m.launch_wheel200, m.launch_feedback200, m.wheel200, m.feedback200, m.hall200, m.wheel10, m.feedback10,
                 m.t90 - m.t10, m.t90, 60 * std::max(0.0, m.max_speed - TARGET_RPS),
                 60 * tail_mean, 60 * (m.tail_max - m.tail_min));
@@ -225,7 +231,10 @@ int main(int argc, char** argv) {
     }
     const Metrics free = run(0.0, trace);
     const Metrics loaded = run(80.0, trace);
+    const bool free_ok = free.holdsTarget("free");
+    const bool loaded_ok = loaded.holdsTarget("80kg");
     require(loaded.t90 > free.t90 && loaded.launch_wheel200 > 0 && loaded.launch_wheel200 < free.launch_wheel200,
             "the 80 kg load must accelerate more slowly and reach 90% later than the free wheel");
     if (trace) require(std::fclose(trace) == 0, "could not write trace");
+    return free_ok && loaded_ok ? 0 : 1;
 }

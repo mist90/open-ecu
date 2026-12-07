@@ -201,7 +201,7 @@ static void testSpeedClock() {
           "re-engagement does not integrate the parked interval");
 }
 
-static void testSlewClock() {
+static void testSlewClock(float deceleration_rate) {
 #if defined(ECU_FIXED_PI) || defined(ECU_FIXED_NUMERIC)
     // The speed-facing conversion rounds to Q16 before applying the unit gain.
     constexpr float tolerance = 1.0f / FixedProfile::Speed::SCALE;
@@ -214,18 +214,55 @@ static void testSlewClock() {
     params.speed_pi.kp = 1.0f;
     params.speed_pi.ki = 0.0f;
     params.acceleration_rate = 2.0f;
+    params.deceleration_rate = deceleration_rate;
     BldcController controller(pwm, hall, params);
     controller.initialize();
     controller.start();
     controller.setDriveMode(DriveMode::FORWARD);
     controller.setTargetSpeed(10.0f);
     for (int tick = 0; tick < 10; ++tick) controller.update();
-    check(std::abs(numberCast<float>(controller.io().in.target_current) - 20.0f / ActiveTiming::SPEED_HZ) < tolerance,
+    const auto at = [&](float expected) {
+        return std::abs(numberCast<float>(controller.io().in.target_current) - expected) < tolerance;
+    };
+    constexpr float hz = ActiveTiming::SPEED_HZ;
+    check(at(20.f / hz),
           "speed reference advances by the configured ramp rate per sample");
-    controller.setAccelerationRate(4.0f);
+    const float fall = deceleration_rate == 0 ? params.acceleration_rate : deceleration_rate;
+    controller.setTargetSpeed(.01f);
     controller.update();
-    check(std::abs(numberCast<float>(controller.io().in.target_current) - 24.0f / ActiveTiming::SPEED_HZ) < tolerance,
-          "changing acceleration refreshes the cached increment");
+    check(controller.getParams().deceleration_rate == fall && at((20.f - fall) / hz),
+          "lower positive demand uses the falling rate, inheriting the rising rate when omitted");
+    controller.setTargetSpeed(10.0f);
+    controller.update();
+    const float rising = (22.f - fall) / hz;
+    check(at(rising), "reversing an unfinished down-ramp continues from its last reference");
+    if (deceleration_rate == 0) return;
+
+    const float near = rising - 1.5f / hz;
+    controller.setTargetSpeed(near);
+    controller.update();
+    check(at(rising - fall / hz), "a nearby lower target cannot skip the smaller falling step");
+    controller.update();
+    check(at(near), "the last partial falling step lands on the target without overshoot");
+
+    controller.setTargetSpeed(10.0f);
+    controller.update();
+    const float before_override = near + 2.f / hz;
+    check(at(before_override), "the unfinished rise starts at the reached target");
+    Console console(controller);
+    check(console.command("AT+ACC=4") == "OK\r\n" && console.command("AT+ACC?") == "+ACC:4.00\r\n",
+          "AT accepts and reports the explicit symmetric override");
+    controller.update();
+    check(at(before_override + 4.f / hz), "changing the rise rate under load does not jump to the requested target");
+    controller.setTargetSpeed(.01f);
+    controller.update();
+    check(at(before_override), "the same AT override also applies to the falling step");
+    check(console.command("AT+ACC=0") == "OK\r\n", "a zero override disables both ramp directions");
+    controller.update();
+    check(at(.01f), "zero override immediately follows a lower nonzero target");
+    controller.setTargetSpeed(3.f);
+    controller.update();
+    check(at(3.f), "zero override immediately follows a higher target");
 }
 
 static void testIntermediatePi() {
@@ -374,21 +411,20 @@ static void testLiveSpeedPiGains() {
                 before, numberCast<float>(reference.io().in.target_current), numberCast<float>(held));
 }
 
-#ifdef MOTOR_1
-static void testScheduledSpeedPi() {
-    static_assert(std::size(motor_config::speed_pi_curve) == 2);
-    constexpr auto low = motor_config::speed_pi_curve[0], high = motor_config::speed_pi_curve[1];
+static void testCalibratedSpeedPi() {
+    constexpr float kp = motor_config::speed_pi_kp, ki = motor_config::speed_pi_ki;
     Pwm pwm;
     Hall hall;
     auto params = makeParams();
-    params.schedule_speed_pi = motor_config::schedule_speed_pi;
-    params.shape_velocity_error = true;
+    params.num_poles = BLDC_NUM_POLES;
+    params.max_speed_rps = BLDC_MAX_SPEED;
+    params.shape_velocity_error = motor_config::velocity_error_band_rps > 0;
     params.measured_speed_lpf_alpha = .5f;
-    params.speed_pi.kp = low.kp;
-    params.speed_pi.ki = low.ki;
+    params.speed_pi.kp = kp;
+    params.speed_pi.ki = ki;
     params.speed_pi.kb = 2.f;
     BldcController drive(pwm, hall, params);
-    check(drive.initialize(), "scheduled velocity controller initializes");
+    check(drive.initialize(), "calibrated velocity controller initializes");
     drive.start();
     drive.setDriveMode(DriveMode::FORWARD);
 
@@ -397,63 +433,62 @@ static void testScheduledSpeedPi() {
     auto& io = const_cast<MotorIo&>(drive.io());
     const auto sample = [&](float feedback, float target) {
         const float previous = numberCast<float>(io.in.velocity_feedback_rps);
-        io.out.pll.speed_steps_s = numberCast<ActiveNumericProfile::PllSpeed>((2*feedback - previous) * 120);
+        const float steps_s = (2 * feedback - previous) * params.num_poles * 3;
+        io.out.pll.speed_steps_s = numberCast<ActiveNumericProfile::PllSpeed>(steps_s);
         drive.setTargetSpeed(target);
         drive.update();
         check(numberCast<float>(io.in.velocity_feedback_rps) == feedback, "fixture reaches requested filtered RPS");
     };
-    // The stock PLL telemetry and the PI feedback can have different histories.
+#if LIBECU_HALL_PERIOD_SPEED
     io.in.current_speed_rps = number_v<BldcController::Speed, 2>;
+#endif
     struct Frame { float speed, target; int inner_saturation; };
     constexpr Frame frames[] = {
-        {0, .5f, 0}, {.0625f, .8125f, 0}, {.125f, .625f, 0}, {.34375f, 1.09375f, 0},
-        {.5625f, 1.0625f, 0}, {1, 1.75f, 0}, {1.25f, 1.75f, 0},
+        {0, .5f, 0}, {.125f, .625f, 0}, {.5625f, 1.0625f, 0}, {1, 1.75f, 0},
         {-.5625f, .125f, 0}, {-1.25f, .125f, 0}, {-.125f, .375f, 0},
         {0, 8, 0}, {1.25f, .125f, 0}, // Into both actuator rails, then leave them.
         {.5625f, 1.0625f, 0}, {.125f, .625f, 1}, {.5625f, 1.3125f, 1},
         {1, 1.5f, 0}, {.5625f, .125f, -1},
-        {3, 3.75f, 0}, {5, 5.5f, 0}, {5.5f, 6.25f, 0}, {6, 6.5f, 0},
-        {7, 7.75f, 0}, {9, 9.5f, 0}, {6.5f, 7.25f, 0},
-        {-5, .125f, 0}, {-6, .125f, 0}, {-7, .125f, 0}, {-9, .125f, 0},
+        {6, 6.5f, 0}, {9, 9.5f, 0}, {2, 2.75f, 0}, {-2, .125f, 0}, {-6, .125f, 0}, {-9, .125f, 0},
     };
     constexpr double dt = 1.0 / ActiveTiming::SPEED_PI_HZ;
-    double integral = 0, previous_rate = 0, mean = 0;
+    double integral = 0, previous_error = 0, mean = 0;
     bool saw_high_rail = false, saw_low_rail = false;
     for (auto frame : frames) {
         io.out.electrical.current_pi_saturation = frame.inner_saturation;
         sample(frame.speed, frame.target);
-        const double speed = std::abs(frame.speed);
-        const double blend = std::clamp((speed - low.upper_rps) / (high.upper_rps - low.upper_rps), 0., 1.);
-        const double kp = low.kp + blend * (high.kp - low.kp);
-        const double ki = low.ki + blend * (high.ki - low.ki);
         const double raw = frame.target - frame.speed;
         mean += (raw - mean) / 80;
-        const double error = raw - .875 * std::clamp(raw - mean, -.25, .25);
+        const double error = params.shape_velocity_error ? raw - .875 * std::clamp(raw - mean, -.25, .25) : raw;
         for (unsigned tick = 0; tick < ActiveTiming::SPEED_PI_HZ / ActiveTiming::SPEED_HZ; ++tick) {
             if (tick) drive.updateSpeedPi();
             if (error * frame.inner_saturation <= 0)
-                integral = std::clamp(integral + .5 * dt * (ki * error + previous_rate), -4., 12.);
-            previous_rate = ki * error;
+                integral = std::clamp(integral + .5 * dt * ki * (error + previous_error), -4., 12.);
+            previous_error = error;
             const double request = kp * error + integral;
             const double applied = std::clamp(request, -6., 18.);
             saw_high_rail |= request > 18.;
             saw_low_rail |= request < -6.;
             integral = std::clamp(integral + 2. * dt * (applied - request), -4., 12.);
             check(std::abs(numberCast<float>(io.in.target_current) - applied) < 8e-6,
-                  "scheduled shaped P+I, both trapezoid endpoints and back-calculation match on each PI tick");
-            float native_kp{}, native_ki{};
-            drive.getSpeedPiGains(native_kp, native_ki);
-            check(std::abs(native_kp - kp) < 2e-6 && std::abs(native_ki - ki) < 1e-6,
-                  "live gain pair follows the absolute filtered mechanical speed");
-            if (!tick && request > 18.)
-                check(!drive.setSpeedPi(13, 0) && drive.getParams().schedule_speed_pi,
-                      "rejected saturated retune leaves scheduling active");
+                  "calibrated P+I, both trapezoid endpoints and back-calculation match on each PI tick");
+            if (!tick && request != applied)
+                check(!drive.setSpeedPi(4, 0), "saturated speed PI rejects the retune");
+            float reported_kp{}, reported_ki{};
+            drive.getSpeedPiGains(reported_kp, reported_ki);
+            check(std::abs(reported_kp - kp) < 2e-6 && std::abs(reported_ki - ki) < 1e-6,
+                  "speed PI retains the calibrated pair across feedback speeds and load limits");
         }
     }
+#ifdef MOTOR_1
     check(saw_high_rail && saw_low_rail, "trace exercises back-calculation on both actuator rails");
+#else
+    check(!saw_high_rail && !saw_low_rail, "JK42 calibration stays unsaturated on the same error trace");
+#endif
     io.out.electrical.current_pi_saturation = 0;
     constexpr float fresh_target = .5f; // Keep the first command inside the actuator rails for the live retune.
-    const double first = (low.kp + .5 * dt * low.ki) * (fresh_target - .875 * .25);
+    const float fresh_error = fresh_target - (params.shape_velocity_error ? .875f * .25f : 0.f);
+    const double first = (kp + .5 * dt * ki) * fresh_error;
     const auto fresh = [&] {
         sample(0, fresh_target);
         check(std::abs(numberCast<float>(io.in.target_current) - first) < 2e-6,
@@ -467,54 +502,55 @@ static void testScheduledSpeedPi() {
     fresh();
     drive.setTargetSpeed(0);
     drive.update();
-    check(io.in.target_current == BldcController::Current{}, "standstill release zeros scheduled command");
+    check(io.in.target_current == BldcController::Current{}, "standstill release zeros the PI command");
     fresh();
 #if LIBECU_SPEED_PI_CURRENT_CAP
+    const auto unlimited = io.in.target_current;
     drive.updateProtectionCap(true);
     const auto derated = io.in.target_current;
     drive.updateSpeedPi();
-    const double reduced = first - 500. / ActiveTiming::SYSTICK_HZ;
-    check(reduced > 0 && std::abs(numberCast<float>(derated) - reduced) < 2e-6 && io.in.target_current == derated,
-          "scheduled PI publishes the protection-limited command");
+    const double reduced = std::max(0., first - 500. / ActiveTiming::SYSTICK_HZ);
+    check(derated < unlimited && std::abs(numberCast<float>(derated) - reduced) < 2e-6 &&
+          io.in.target_current == derated,
+          "speed PI publishes the protection-limited command");
 #endif
     static BldcController* interrupted;
     interrupted = &drive;
     before_mask_hook = [] { interrupted->parkFromCarrier(); };
     drive.updateSpeedPi();
     check(!before_mask_hook && !pwm.enabled && io.in.target_current == BldcController::Current{},
-          "a carrier park during the scheduled step wins publication");
+          "a carrier park during a speed PI step wins publication");
 #if LIBECU_SPEED_PI_CURRENT_CAP
     drive.updateProtectionCap(false); // A parked protection tick restores its available ceiling.
 #endif
     drive.setDriveMode(DriveMode::FORWARD);
     drive.updateSpeedPi();
-    check(io.in.target_current == BldcController::Current{}, "rearm cannot replay a scheduled command");
+    check(io.in.target_current == BldcController::Current{}, "rearm cannot replay the previous PI command");
     fresh();
 
     sample(6, 6.5f);
     Console console(drive);
-    check(console.command("AT+SPID?") == "+SPID:11.000,3.000\r\nOK\r\n",
-          "MOTOR_1 holds its running pair above 5 RPS");
-    sample(.5625f, 1.0625f);
+    char calibrated[64];
+    std::snprintf(calibrated, sizeof(calibrated), "+SPID:%.3f,%.3f\r\nOK\r\n", kp, ki);
+    check(console.command("AT+SPID?") == calibrated, "AT reports the calibrated gains above 5 RPS");
+    sample(.5625f, .9375f); // Leave room under the 12 A integral ceiling to compensate the new Kp.
     const auto before = io.in.target_current;
-    check(console.command("AT+SPID?") == "+SPID:19.250,7.500\r\nOK\r\n" && drive.getParams().schedule_speed_pi,
-          "AT query reports the interpolated pair without disabling the schedule");
-    check(console.command("AT+SPID=13,0") == "OK\r\n" && !drive.getParams().schedule_speed_pi,
-          "explicit AT retune replaces the running schedule with constant gains");
+    check(console.command("AT+SPID?") == calibrated, "AT reports the same gains at low speed");
+    check(console.command("AT+SPID=0.03125,0") == "OK\r\n", "a feasible AT retune is accepted under load");
     drive.updateSpeedPi();
-    check(io.in.target_current == before, "live Kp rebase holds output using the last scheduled pair");
-    sample(7, 7.5f); // Same shaped error, in a different speed band.
-    check(io.in.target_current == before && console.command("AT+SPID?") == "+SPID:13.000,0.000\r\nOK\r\n",
-          "new speed sample does not overwrite a manual gain override");
+    check(io.in.target_current == before, "live Kp rebase holds the previous output");
+    sample(-.25f, .125f); // Same error at the opposite wheel speed.
+    constexpr char manual_response[] = "+SPID:0.031,0.000\r\nOK\r\n";
+    check(io.in.target_current == before && console.command("AT+SPID?") == manual_response,
+          "signed speed transition preserves the manual gain pair and compensated command");
     drive.stop();
     drive.start();
     drive.setDriveMode(DriveMode::FORWARD);
     sample(0, .5f);
-    float kp, ki;
-    drive.getSpeedPiGains(kp, ki);
-    check(kp == 13.f && ki == 0.f, "restarting at standstill retains the explicit AT gain pair");
+    const float manual = .03125f * fresh_error;
+    check(numberCast<float>(io.in.target_current) == manual && console.command("AT+SPID?") == manual_response,
+          "restarting at standstill applies the explicit AT gains with no residual integral");
 }
-#endif
 
 static void testCommands() {
     Pwm pwm;
@@ -1216,6 +1252,10 @@ static void testBrakeEnvelope() {
     rig.setRotorRpm(0);
     drive.update();
     check(!pwm.enabled, "the slow update parks the coasting wheel at rest");
+#ifdef MOTOR_1
+    check(drive.setSpeedPi(motor_config::speed_pi_kp, motor_config::speed_pi_ki),
+          "parked controller accepts the calibrated pair before reverse brake pickup");
+#endif
     drive.setDriveMode(DriveMode::REVERSE);
     drive.setCurrent(10);
     rig.setRotorRpm(-540);
@@ -1228,7 +1268,20 @@ static void testBrakeEnvelope() {
     rig.sample(-540);
     check(pwm.enabled && pwm.enables == warm_enables && !drive.inColdBrakePickup(fake_time_us) && !rig.amps(),
           "a moving FOC hands over without a gate cycle or initial torque step");
-    rig.sample(-540, 5 * ActiveTiming::SPEED_PI_HZ);
+    float kp, ki;
+    drive.getSpeedPiGains(kp, ki);
+    unsigned previous_tick = 0;
+    for (unsigned tick : {ActiveTiming::SPEED_PI_HZ / 10, ActiveTiming::SPEED_PI_HZ / 2}) {
+        rig.sample(-540, tick - previous_tick);
+        previous_tick = tick;
+        const float seconds = float(tick) / ActiveTiming::SPEED_PI_HZ;
+        const float error = 9.f - numberCast<float>(in.target_speed_rps);
+        const float demand = error * (kp + .5f * seconds * ki);
+        check(std::abs(error - 2.f * seconds) < .003f &&
+              std::abs(rig.amps() - std::min(demand, params.max_current)) < .002f,
+              "reverse service brake integrates the error ramp and applies the current rail");
+    }
+    rig.sample(-540, 5 * ActiveTiming::SPEED_PI_HZ - previous_tick);
     check(pwm.enables == warm_enables && drive.getDriveMode() == DriveMode::REVERSE && rig.amps() == 45,
           "the warm reverse handover applies opposing physical Iq within the drive rating");
     drive.setDriveProtection(false, true, false);
@@ -1481,7 +1534,7 @@ static void testProtectionCap() {
     drive.updateSpeedPi();
     check(std::abs(rig.amps() + params.max_current - reduction) < .001f, "the protective brake respects the overload rail");
 
-    params.acceleration_rate = motor_config::soft_start_rps2;
+    params.acceleration_rate = BLDC_MAX_ACCELERATION;
     params.speed_pi.kp = 0;
     params.speed_pi.ki = 12;
     params.speed_pi.integral_max = 30;
@@ -1957,13 +2010,12 @@ int main() {
 #if LIBECU_SPEED_PI_CURRENT_CAP && defined(MOTOR_1)
     testProtectionCap();
 #endif
-#ifdef MOTOR_1
-    testScheduledSpeedPi();
-#endif
+    testCalibratedSpeedPi();
     testSpeedClock();
     testIntermediatePi();
     testLiveSpeedPiGains();
-    testSlewClock();
+    testSlewClock(0.f);
+    testSlewClock(1.f);
     testSpeedPiOutputRails();
     testVelocityDirectionRearm();
     for (bool filtered : {false, true}) testVelocityStandstillRelease(filtered);

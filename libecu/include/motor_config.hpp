@@ -13,7 +13,6 @@
 
 #include "control_calibration.hpp"
 #include "current_loop_tuning.hpp"
-#include <iterator>
 
 namespace libecu::motor_config {
 
@@ -24,17 +23,15 @@ namespace libecu::motor_config {
 #define BLDC_MAX_CURRENT 45.0f
 #define BLDC_MIN_CURRENT  -6.0f
 #define BLDC_MAX_SPEED 12.0f
-#define BLDC_MAX_ACCELERATION 4.0f
+#define BLDC_MAX_ACCELERATION 2.0f
+#define BLDC_MAX_DECELERATION 1.0f
 // Thermal cut-out, degrees C, measured by the NTC on the board. Above this the
 // drive goes to NEUTRAL, the same way over-voltage does. Not yet calibrated
 // against a reference thermometer - see the NTC note in stm32_adc.cpp.
 #define BLDC_MAX_TEMPERATURE 100.0f
 #define BLDC_INVERTION false
-// {Kp, Ki, mechanical rev/s}. Interpolate between adjacent points; equal pairs form a plateau.
-inline constexpr SpeedPiPoint<> speed_pi_curve[] = {
-    {27.5f, 12.0f, 0.125f},
-    {11.0f,  3.0f, 1.0f}
-};
+inline constexpr float speed_pi_kp = 46.0f;
+inline constexpr float speed_pi_ki = 20.0f;
 #define BLDC_PLL_KP 100.0f
 #define BLDC_PLL_KI 5000.0f
 // Mechanical velocity PI feedback only. Set to 0 for a stock-PLL comparison build.
@@ -46,7 +43,6 @@ inline constexpr bool disable_foc_decoupling = true;
 // The integral earns 16 A/(rev/s) above 7.5 RPM, within the configured current limit.
 inline constexpr RollingIntegralLimit rolling_integral{12.0f, 0.125f, 16.0f};
 inline constexpr float speed_integral_max_a = BLDC_MAX_CURRENT;
-inline constexpr float soft_start_rps2 = BLDC_MAX_ACCELERATION; // Mechanical speed command ramp.
 // Retain 1/8 of fast speed error within a 0.25 RPS band around its moving mean.
 // Sustained error and large transients still reach the PI (no steady-state deadband).
 inline constexpr float velocity_error_band_rps = .25f, velocity_fast_weight = .125f;
@@ -89,13 +85,14 @@ inline constexpr FocPiGains foc_q_current_pi{0.008590234375f, 8.074875f};
 #define BLDC_MIN_CURRENT  -6.0f
 #define BLDC_MAX_SPEED 200.0f
 #define BLDC_MAX_ACCELERATION 20.0f
+#define BLDC_MAX_DECELERATION BLDC_MAX_ACCELERATION
 #define BLDC_MAX_TEMPERATURE 100.0f
 #define BLDC_INVERTION true
-inline constexpr SpeedPiPoint<> speed_pi_curve[] = {{0.025f, 0.025f, 0.0f}};
+inline constexpr float speed_pi_kp = 0.025f;
+inline constexpr float speed_pi_ki = 0.025f;
 inline constexpr bool disable_foc_decoupling = false;
 inline constexpr RollingIntegralLimit rolling_integral{};
 inline constexpr float speed_integral_max_a = 12.0f;
-inline constexpr float soft_start_rps2 = BLDC_MAX_ACCELERATION;
 inline constexpr float velocity_error_band_rps = 0.f, velocity_fast_weight = 1.f, velocity_error_alpha = 1.f;
 // Six-step uses its independently tuned duty-output current PI.
 #define BLDC_SIX_STEP_USE_MOTOR_MODEL false
@@ -125,8 +122,6 @@ inline constexpr FocPiGains foc_d_current_pi = [] {
 }();
 inline constexpr FocPiGains foc_q_current_pi = foc_d_current_pi;
 #endif
-
-inline constexpr bool schedule_speed_pi = std::size(speed_pi_curve) > 1;
 
 } // namespace libecu::motor_config
 #endif // LIBECU_MOTOR_CONFIG_HPP

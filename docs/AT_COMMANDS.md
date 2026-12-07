@@ -215,17 +215,17 @@ current; the six-step PI can reduce duty to zero but cannot apply negative duty.
 
 ### Acceleration Limit (AT+ACC)
 
-Set or read the slew rate limit applied to the **speed setpoint**, in RPS per
-second.
+`AT+ACC?` reads the rising **speed setpoint** rate in RPS per second. An explicit
+`AT+ACC=<val>` overrides both rising and falling rates with that one value.
 
 | | |
 |---|---|
 | **Set** | `AT+ACC=<val>*<CRC>\r\n` |
 | **Query** | `AT+ACC?*<CRC>\r\n` |
 | **Set response** | `OK\r\n` |
-| **Query response** | `+ACC:4.00\r\n` |
+| **Query response** | `+ACC:2.00\r\n` |
 | **Range** | 0.0 to 1000.0 RPS/s |
-| **Startup setting** | `BLDC_MAX_ACCELERATION` from `libecu/include/motor_config.hpp`; the selected protocol may change it. Query `AT+ACC?` for the live value. |
+| **Startup settings** | `BLDC_MAX_ACCELERATION` / `BLDC_MAX_DECELERATION`: 2 / 1 RPS/s for `MOTOR_1`, 20 / 20 for JK42. |
 
 This limits how fast the *command* is allowed to move, not the torque: it is
 the second stage of the target-speed filter (LPF → slew rate limiter, see
@@ -415,11 +415,9 @@ older firmware returns `ERROR` for the write and retains its previous selection.
 ### Speed PI Parameters (AT+SPID)
 
 Set or read the speed (outer-loop) PI gains. Its output is current in amperes
-for either electrical algorithm.
-On `MOTOR_1`, the query returns the pair selected from filtered wheel speed:
-`19.250,7.500` at 0.5625 mechanical RPS, `11.000,3.000` at 1 RPS and above.
-An accepted write, even of that same pair, selects constant gains across drive
-restarts until reboot. A rejected write keeps the previous selection.
+for either electrical algorithm. `AT+SPID?` reads the configured pair at any speed
+(`46.000,20.000` by default on `MOTOR_1`). An accepted write applies across all
+speeds and drive restarts until reboot. A rejected write leaves both gains unchanged.
 See [MOTOR_1 defaults](software.md#motor_1-defaults).
 Repeating a setting or changing only `ki` retains the integral and the previous
 error. With velocity control active, a `kp` change compensates the integral to
@@ -889,7 +887,7 @@ ERROR\r\n
 | `AT+CUR=<val>` | Set | -6.0 .. 6.0 A | `OK` |
 | `AT+CUR?` | Query | -- | `+CUR:2.50` |
 | `AT+ACC=<val>` | Set | 0.0 .. 1000.0 RPS/s | `OK` |
-| `AT+ACC?` | Query | -- | `+ACC:4.00` |
+| `AT+ACC?` | Query | -- | `+ACC:2.00` |
 | `AT+MODE=<val>` | Set | 0, 1, 2 | `OK` |
 | `AT+MODE?` | Query | -- | `+MODE:1` |
 | `AT+DMODE=<val>` | Set | 0, 1, 2, 3 | `OK` |

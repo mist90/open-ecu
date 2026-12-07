@@ -116,6 +116,39 @@ void windowChecks() {
          50.f / 12, "overwritten IRQ buffer recovers at the latest complete turn");
 }
 
+void recentPeriod() {
+    HallPeriodSpeed h;
+    uint32_t t = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        t += i == 7 ? 5000 : 10000;
+        h.capture(t, (6 - i % 6) % 6, i);
+    }
+    const auto window = h.pin(7, 5);
+    bool recent = false;
+    const auto sample = [&](uint32_t age) {
+        return h.select<Profile, HZ>(window, t + age, 40, MAX_SPEED, Speed{}, &recent);
+    };
+    near(sample(0), -5.f / 3.f, "last confirmed sector, physical reverse direction");
+    check(recent, "fast feedback selected");
+    near(sample(10000), -5.f / 6.f, "overdue next crossing bounds the speed");
+    near(sample(50001), 0.f, "expired fast speed falls back");
+    check(!recent, "stale window cannot bypass the feedback filter");
+
+    for (const uint32_t last : {1u, 1500u}) {
+        HallPeriodSpeed measured;
+        const uint32_t normal = last == 1 ? 10000 : 2000;
+        t = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            t += i == 7 ? last : normal;
+            measured.capture(t, i % 6, i);
+        }
+        near(measured.select<Profile, HZ>(measured.pin(7, 1), t, 40, MAX_SPEED, Speed{}, &recent),
+             last == 1 ? 0.f : 50000.f / (5 * normal + last),
+             "reject an implausibly short last sector; at high speed use the full turn");
+        check(!recent, "rejected or high-speed window retains normal filtering");
+    }
+}
+
 struct Hardware final : HallInterface, AdcInterface, PwmInterface {
     uint8_t sector = 0;
     bool enabled = false;
@@ -318,6 +351,7 @@ void shadowAndFilter() {
 
 int main() {
     windowChecks();
+    recentPeriod();
     rejectedEdges();
     acquisition();
     shadowAndFilter();

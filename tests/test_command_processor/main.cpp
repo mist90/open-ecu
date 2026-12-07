@@ -73,11 +73,9 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
     check(params.num_poles == 40 && !params.useInverseCommTable, "scooter Hall configuration survives");
     check(std::fabs(controller.getFocAngleOffsetDeg() + 60.0f) < 0.001f,
           "scooter FOC alignment remains -60 degrees");
-    static_assert(motor_config::schedule_speed_pi);
-    check(params.schedule_speed_pi && speed_kp == 27.5f && speed_ki == 12.f,
-          "MOTOR_1 boots with the standstill gain pair on every port");
-    check(params.acceleration_rate == 4.f && params.shape_velocity_error,
-          "MOTOR_1 boots with a 4 RPS/s command ramp and shaped speed error");
+    check(speed_kp == 46.f && speed_ki == 20.f, "MOTOR_1 boots with the calibrated speed PI on every port");
+    check(params.acceleration_rate == 2.f && params.deceleration_rate == 1.f && params.shape_velocity_error,
+          "MOTOR_1 boots with 2 RPS/s up, 1 RPS/s down and shaped speed error");
     const float positive_limit = std::min(45.f, board.max_drive_current_a);
     check(params.speed_pi.integral_max == positive_limit, "rolling I headroom cannot exceed the drive rail");
     using FocGain = ActiveNumericProfile::Gain;
@@ -88,12 +86,10 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
     check(std::fabs(current_kp - 0.183260f) < 0.0001f && std::fabs(current_ki - 172.264f) < 0.002f,
           "scooter six-step PI still follows the model and the test board's 24 V bus");
 #else
-    static_assert(!motor_config::schedule_speed_pi);
     check(params.num_poles == 8 && params.useInverseCommTable, "JK42 inverse Hall configuration loads");
     check(std::fabs(controller.getFocAngleOffsetDeg() - 120.0f) < 0.001f,
           "JK42 boots with the hardware-qualified inverse FOC alignment");
-    check(!params.schedule_speed_pi && std::fabs(speed_kp - 0.025f) < 0.00001f &&
-          std::fabs(speed_ki - 0.025f) < 0.00001f,
+    check(std::fabs(speed_kp - 0.025f) < 0.00001f && std::fabs(speed_ki - 0.025f) < 0.00001f,
           "JK42 boots with the damped speed PI");
     check(std::fabs(foc_kp - 5.340708f) < 0.0001f && std::fabs(foc_ki - 5026.548f) < 0.002f &&
           params.foc_current_regulator.q.kp == params.foc_current_regulator.d.kp &&
@@ -101,8 +97,8 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
           "JK42 model produces the hardware-qualified FOC gains without AT commands");
     check(std::fabs(current_kp - 0.15f) < 0.0001f && std::fabs(current_ki - 200.0f) < 0.002f,
           "JK42 FOC model does not replace the independently tuned six-step PI");
-    check(params.acceleration_rate == 20.f && !params.shape_velocity_error,
-          "JK42 boots with its own command ramp and unshaped speed error");
+    check(params.acceleration_rate == 20.f && params.deceleration_rate == 20.f && !params.shape_velocity_error,
+          "JK42 boots with symmetric 20 RPS/s ramps and unshaped speed error");
     const float positive_limit = std::min(6.f, board.max_drive_current_a);
 #endif
     check(params.max_current == positive_limit && params.speed_pi.max_output == positive_limit &&

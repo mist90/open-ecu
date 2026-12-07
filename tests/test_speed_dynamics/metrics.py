@@ -38,8 +38,14 @@ def analyze(path):
         src = csv.DictReader(f)
         for key, group in itertools.groupby(src, lambda r: (r["kg"],r["kp"],r["ki"],r["scene"])):
             kg, kp, ki, scene = key
-            rows = [(int(r["ms"]),float(r["wheel_rps"]),float(r["target_rps"]),float(r["torque_iq_A"]),
-                     float(r["peak_phase_A"])) for r in group]
+            step_down = scene in ("9to4", "9to5")
+            rows = []
+            for r in group:
+                row = (int(r["ms"]), float(r["wheel_rps"]), float(r["target_rps"]),
+                       float(r["torque_iq_A"]), float(r["peak_phase_A"]))
+                if step_down:
+                    row += (int(r["locked_9rps_entry"]), int(r["pll_lock_losses"]))
+                rows.append(row)
             assert rows[0][0]==0 and all(b[0]-a[0]==2 for a,b in zip(rows, rows[1:]))
             for j, (_, samples) in enumerate(itertools.groupby(rows, lambda r: r[2])):
                 window = list(samples)
@@ -58,6 +64,9 @@ def analyze(path):
                     res["recovery_s"] = after["tsettle_s"]
                 else:
                     res = summarize(window)
+                if step_down:
+                    res["locked_9rps_entry"] = window[0][5]
+                    res["pll_lock_losses"] = window[-1][6]
                 result.append(dict(kg=kg,kp=kp,ki=ki,scene=scene,step=j,target=window[0][2],**res))
     return result
 
@@ -69,7 +78,11 @@ def response_checks(r):
         low, high = (.7, 2.) if light else (4., 7.)
         yield "launch", r["t90_s"] is not None and low < r["t90_s"] < high
         yield "settled", r["tsettle_s"] is not None and r["tail_pp_rpm"] < 5
-    elif r["scene"] == "sweep":
+    elif r["scene"] in ("sweep", "9to4", "9to5"):
+        if r["scene"] != "sweep":
+            yield "9 RPS entry", abs(r["initial_rps"] - 9) < .1 and r["locked_9rps_entry"] == 1
+            yield "PLL lock", r["pll_lock_losses"] == 0
+            yield "step-down settling", r["tsettle_s"] is not None
         yield "chatter", r["tail_pp_rpm"] < 6 and r["tail_max_error_rpm"] < 4
     elif r["scene"] in ("3to4", "5to4"):
         yield "rolling step", r["t90_s"] is not None and r["t90_s"] < (1. if light else 5.)

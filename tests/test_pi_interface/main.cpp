@@ -5,24 +5,11 @@
 #include "pi_float_interface.hpp"
 #include "control_calibration.hpp"
 #include "motor_config.hpp"
-#include "speed_pi_schedule.hpp"
 #include <cmath>
 #include <cstdio>
 #include <limits>
 
 using namespace libecu;
-static constexpr auto& initial_speed_pi = motor_config::speed_pi_curve[0];
-// Independent of either motor: Kp and Ki move in opposite directions, then hold
-// from 0.5 to 5 RPS. The first Kp slope (144 per RPS) exceeds the Q24 gain range.
-inline constexpr motor_config::SpeedPiPoint<> test_speed_pi_curve[] = {
-    {2, 4, .25f}, {38, 2, .5f}, {38, 2, 5}, {3, 8, 7},
-};
-inline constexpr motor_config::SpeedPiPoint<> steep_two_point_curve[] = {
-    test_speed_pi_curve[0], test_speed_pi_curve[1],
-};
-inline constexpr motor_config::SpeedPiPoint<> original_two_point_curve[] = {
-    {27.5f, 12, .125f}, {11, 3, 1},
-};
 static int failures = 0;
 static int checks = 0;
 static void check(bool ok, const char* message) {
@@ -98,61 +85,28 @@ static void validation() {
     check(!current.setParameters(params), "non-finite tuning rejected");
     check(current.update(std::numeric_limits<float>::quiet_NaN(), 0.0f) == 0.0f &&
           current.getIntegral() == 0.0f, "invalid input clears the regulator output and state");
-    PiFloatInterface<FixedProfile::SpeedPiTypes, 100> motor;
-    check(motor.setParameters({initial_speed_pi.kp, initial_speed_pi.ki,
-                               BLDC_MAX_CURRENT, BLDC_MIN_CURRENT, BLDC_MAX_CURRENT, -4.0f, 2.0f}),
-          "selected motor's speed tuning fits the fixed profile");
 }
 
 template<class Types>
-static void speedGainCurve() {
-    using Kernel = PiController<Types, 500>;
-    using Gain = typename Kernel::Gain;
-    const auto native_gain = [](float value) { return numberCast<Gain>(value); };
-    const auto check_pair = [](auto lookup, float speed, Gain kp, Gain ki) {
-        const auto step = divideByInteger<typename Kernel::StepGain>(ki, 2 * Kernel::FREQUENCY_HZ);
-        for (float signed_speed : {speed, -speed}) {
-            const auto input = numberCast<typename Kernel::Input>(signed_speed);
-            const auto gains = lookup(input);
-            check(gains.kp == kp && gains.ki == ki && gains.ki_step == step,
-                  "native Kp, Ki and trapezoidal step match the selected curve in both directions");
-        }
+static void calibratedSpeedResponse() {
+    constexpr unsigned hz = 500;
+    constexpr float kp = motor_config::speed_pi_kp, ki = motor_config::speed_pi_ki;
+    PiFloatInterface<Types, hz> pi;
+    check(pi.setParameters({kp, ki, BLDC_MAX_CURRENT, BLDC_MIN_CURRENT, motor_config::speed_integral_max_a, -4, 2}),
+          "selected motor's speed tuning fits the PI profile");
+    constexpr struct { float speed, error; } samples[] = {
+        {0, .125f}, {.5625f, -.0625f}, {BLDC_MAX_SPEED / 2, .125f}, {-BLDC_MAX_SPEED / 2, 0},
     };
-    const auto configured = motor_config::scheduledSpeedGains<Kernel>;
-#ifdef MOTOR_1
-    static_assert(std::size(motor_config::speed_pi_curve) == 2);
-    for (float speed : {0.f, .0625f, .125f}) check_pair(configured, speed, native_gain(27.5f), native_gain(12));
-    check_pair(configured, .5625f, native_gain(19.25f), native_gain(7.5f));
-    for (float speed : {1.f, 5.f, 6.f, 7.f, 12.f, 32768.f})
-        check_pair(configured, speed, native_gain(11), native_gain(3));
-#else
-    static_assert(std::size(motor_config::speed_pi_curve) == 1 && initial_speed_pi.upper_rps == 0);
-    static_assert(!motor_config::schedule_speed_pi);
-    for (float speed : {0.f, .125f, .5625f, 1.f, 5.f, 6.f, 7.f, 200.f, 32768.f})
-        check_pair(configured, speed, native_gain(.025f), native_gain(.025f));
-#endif
-    const auto stock = motor_config::scheduledSpeedGains<Kernel, original_two_point_curve>;
-    for (float speed : {0.f, .125f}) check_pair(stock, speed, native_gain(27.5f), native_gain(12));
-    check_pair(stock, .25f, number<Gain>(176, 7), number<Gain>(75, 7));
-    check_pair(stock, .5625f, native_gain(19.25f), native_gain(7.5f));
-    // At 5/8 RPS, the original two-point calibration rounds the Kp slope before multiplying by 1/2.
-    // Rounding only the final gain would give 303188261 in Q24, one count higher.
-    check_pair(stock, .625f, number<Gain>(303188260, 1 << 24), number<Gain>(48, 7));
-    for (float speed : {1.f, 7.f, 32768.f}) check_pair(stock, speed, native_gain(11), native_gain(3));
-
-    const auto four_point = motor_config::scheduledSpeedGains<Kernel, test_speed_pi_curve>;
-    for (float speed : {0.f, .125f, .25f}) check_pair(four_point, speed, native_gain(2), native_gain(4));
-    check_pair(four_point, .3125f, native_gain(11), native_gain(3.5f));
-    check_pair(four_point, .375f, native_gain(20), native_gain(3));
-    for (float speed : {.5f, 3.f, 5.f}) check_pair(four_point, speed, native_gain(38), native_gain(2));
-    check_pair(four_point, 5.5f, native_gain(29.25f), native_gain(3.5f));
-    check_pair(four_point, 6, native_gain(20.5f), native_gain(5));
-    for (float speed : {7.f, 12.f, 32768.f}) check_pair(four_point, speed, native_gain(3), native_gain(8));
-
-    const auto two_point = motor_config::scheduledSpeedGains<Kernel, steep_two_point_curve>;
-    for (float speed : {.125f, .25f}) check_pair(two_point, speed, native_gain(2), native_gain(4));
-    check_pair(two_point, .375f, native_gain(20), native_gain(3));
-    for (float speed : {.5f, 7.f}) check_pair(two_point, speed, native_gain(38), native_gain(2));
+    float integral = 0, previous_error = 0;
+    for (auto sample : samples) {
+        const float applied = pi.update(sample.speed + sample.error, sample.speed);
+        integral += ki * (sample.error + previous_error) / (2 * hz);
+        previous_error = sample.error;
+        constexpr float amp_lsb = 1.f / FixedProfile::Current::SCALE;
+        check(std::abs(pi.getIntegral() - integral) < amp_lsb &&
+              std::abs(applied - (kp * sample.error + integral)) < amp_lsb,
+              "integral and applied current follow the calibrated gains across signed speed changes");
+    }
 }
 
 template<class P>
@@ -176,22 +130,22 @@ static void rollingCurve() {
 static void rollingLoadTrace(float max_iq) {
     using P = FixedProfile;
     PiFloatInterface<P::SpeedPiTypes, 100> pi;
-    check(pi.setParameters({initial_speed_pi.kp, initial_speed_pi.ki, max_iq, BLDC_MIN_CURRENT,
+    check(pi.setParameters({motor_config::speed_pi_kp, motor_config::speed_pi_ki, max_iq, BLDC_MIN_CURRENT,
                             max_iq, -4.f, 2.f}), "scooter speed PI representable");
     const auto ceiling = [max_iq](P::Speed speed) {
         return rollingIntegralCeiling<P, motor_config::rolling_integral>(speed, numberCast<P::Current>(max_iq));
     };
     // Leave room below even the 20 A output rail for 14 A of integral plus P.
     constexpr auto error = number_v<P::Speed, 1, 8>;
-    constexpr float proportional = initial_speed_pi.kp / 8.f;
+    constexpr float proportional = motor_config::speed_pi_kp / 8.f;
     auto step = [&](int eighths, int sat) {
         const auto v = number<P::Speed>(eighths, 8);
         return pi.updateNativeCapped(v + error, v, sat, ceiling(v));
     };
     // At a held error I grows by Ki*error/Hz per tick. Allow one extra full tick for
     // the initial half trapezoid and one for fixed-point rounding at the boundary.
-    static_assert(initial_speed_pi.ki > 0);
-    constexpr float amps_per_tick = initial_speed_pi.ki * error.toFloat() / decltype(pi)::Kernel::FREQUENCY_HZ;
+    static_assert(motor_config::speed_pi_ki > 0);
+    constexpr float amps_per_tick = motor_config::speed_pi_ki * error.toFloat() / decltype(pi)::Kernel::FREQUENCY_HZ;
     const auto accumulate = [&](int eighths, float rise_a) {
         const int ticks = int(std::ceil(rise_a / amps_per_tick)) + 2;
         for (int i = 0; i < ticks; ++i) step(eighths, 0);
@@ -353,8 +307,8 @@ int main() {
     speedTrace(false);
     speedTrace(true);
     validation();
-    speedGainCurve<FloatProfile::SpeedPiTypes>();
-    speedGainCurve<FixedProfile::SpeedPiTypes>();
+    calibratedSpeedResponse<FloatProfile::SpeedPiTypes>();
+    calibratedSpeedResponse<FixedProfile::SpeedPiTypes>();
     rollingCurve<FloatProfile>();
     rollingCurve<FixedProfile>();
 #ifdef MOTOR_1

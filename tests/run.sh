@@ -92,6 +92,8 @@ for suite in test_*; do
                         run "$port $profile" env DYNAMICS_PORT="$port" NUMERIC_PROFILE="$profile" bash ./run.sh
                     done
                 done
+                run 'MOTOR_1 load step at 1 RPS' env DYNAMICS_PORT=STM32F410 NUMERIC_PROFILE=fixed \
+                    bash ./run.sh --hall-load
                 ;;
             test_numeric|test_profile_math|test_voltage_limit) run 'host + ARM' arm_suite ;;
             *) run '' bash ./run.sh ;;  # Other suites own their profile matrix.

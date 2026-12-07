@@ -340,9 +340,7 @@ void AtCommandProcessor::processCommand() noexcept {
     }
 
     case CommandId::Acc: {
-        // Slew rate limit on the *velocity setpoint*, RPS/s. Defaults to
-        // BLDC_MAX_ACCELERATION; 0 disables the limiter, which makes AT+SPD a
-        // step command.
+        // A single AT+ACC value overrides both slopes of the velocity setpoint.
         if (query) {
             sendFloatResponse("ACC", controller_->getAccelerationRate());
         } else {

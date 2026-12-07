@@ -65,7 +65,7 @@ struct MotorControlParams {
      */
     float max_temperature_c;
     float max_speed_rps;      ///< Maximum speed in RPS
-    float acceleration_rate;  ///< Acceleration rate (RPS/s), 0 = disabled
+    float acceleration_rate;  ///< Rising speed-setpoint rate (RPS/s); 0 disables the rising limit.
     float target_speed_lpf_alpha; ///< LPF alpha for target speed (0.0-1.0), 0 = disabled, 1.0 = no filtering
     float measured_speed_lpf_alpha; ///< LPF alpha for target speed (0.0-1.0), 0 = disabled, 1.0 = no filtering
     /**
@@ -120,7 +120,7 @@ struct MotorControlParams {
      */
     FocAlgorithm::CurrentPiTuning foc_current_regulator;
     bool shape_velocity_error = false; ///< Apply the motor's transient-error calibration in velocity mode.
-    bool schedule_speed_pi = false; ///< Use the motor's speed-dependent gains until an explicit setSpeedPi().
+    float deceleration_rate = 0.0f; ///< Falling speed-setpoint rate (RPS/s); 0 inherits acceleration_rate.
     float max_brake_current = 0.0f; ///< Independent braking rating in A; 0 uses max_current.
     bool suspend_on_invalid_hall = false; ///< Suspend closed-loop traction on a single invalid sample.
 };
@@ -301,11 +301,11 @@ public:
     void setDriveMode(DriveMode mode) noexcept;
 
     /**
-     * @brief Set the target-speed slew rate limit
+     * @brief Override both target-speed slew rates with one rate
      *
      * Applies to the velocity command only - it is the rate at which the
      * *setpoint* is allowed to move, not a torque limit, so it does nothing in
-     * TORQUE or OPEN_LOOP mode. Defaults to BLDC_MAX_ACCELERATION.
+     * TORQUE or OPEN_LOOP mode. The motor supplies separate rise/fall defaults.
      *
      * Worth keeping below what the PLL can follow: the steady-state tracking
      * error during a ramp is alpha/ki steps, and past 1.5 steps the commutation
@@ -315,7 +315,7 @@ public:
      */
     void setAccelerationRate(float rate_rps2) noexcept;
 
-    /// @brief Get the target-speed slew rate limit (RPS/s), 0 = disabled
+    /// @brief Get the rising target-speed slew rate (RPS/s), 0 = disabled
     float getAccelerationRate() const noexcept;
 
     /**
@@ -326,7 +326,6 @@ public:
      * Foreground setter for the velocity loop. Preserves the last
      * command at the last sampled error, error history, and output/integral
      * limits. Normal integration continues on the next speed tick.
-     * An accepted write selects constant gains, including when they match the current schedule point.
      * @return false without changing the tuning if it is unrepresentable or a
      * live bumpless transfer is unavailable (saturation, integral limit or
      * changed operating point); the caller may retry on a later tick.
@@ -409,7 +408,7 @@ public:
     void setBoardTemperature(Temperature c) noexcept;
 
     /**
-     * @brief Get the effective speed PI gains (last sampled pair while scheduling)
+     * @brief Get the configured speed PI gains
      * @param kp Output: proportional gain
      * @param ki Output: integral gain
      */
@@ -527,7 +526,7 @@ private:
         return backwards ? speed < -threshold && direction <= 0 : speed > threshold && direction >= 0;
     }
     void setProtectionBits(uint8_t mask, uint8_t value) noexcept;
-    bool updateBraking(bool new_speed_sample) noexcept;
+    bool updateBraking() noexcept;
     int motoringSign() const noexcept;
     bool regeneration(Current current) const noexcept;
     void applyDriveMode(DriveMode mode) noexcept;
@@ -548,7 +547,6 @@ private:
         Fraction target_alpha{}, speed_alpha{}, current_alpha{};
     } limits_;
     bool parameters_valid_ = false;
-    bool acceleration_enabled_ = false;
 
     // State variables
     // Deferred Hall update (re-read by the active current-rate handler)
@@ -557,7 +555,7 @@ private:
     // Target speed filtering state (LPF → slew rate limiter cascade)
     Speed filtered_target_speed_{};          ///< LPF-filtered target speed
     Accumulator limited_target_speed_{};     ///< Retains sub-LSB ramp increments
-    Accumulator acceleration_step_{};        ///< Maximum target-speed change per control tick
+    Accumulator acceleration_step_{}, deceleration_step_{}; ///< Rise/fall increments per speed measurement
 #if LIBECU_HALL_PERIOD_SPEED
     HallPeriodSpeed hall_period_{};
 #endif
@@ -572,9 +570,7 @@ private:
      * a bumpless re-engagement needs. See the note at the call site.
      */
     void holdVelocityLoop() noexcept;
-    void stepSpeedPi(bool new_speed_sample) noexcept;
-    SpeedPi::Output boundedSpeedPi(SpeedPi::Input error, int saturation, SpeedPi::Output integral,
-                                   SpeedPi::Output floor, SpeedPi::Output ceiling, bool new_sample) noexcept;
+    void stepSpeedPi() noexcept;
     void publishSpeedPiOutput(SpeedPi::Output output) noexcept;
 
     /// @brief Refresh physical Hall after a mode change/parking; caller holds CriticalSection.

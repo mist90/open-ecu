@@ -5,15 +5,6 @@
 #include "numeric_ops.hpp"
 #include <algorithm>
 
-namespace libecu::motor_config {
-/** @brief Speed PI gains at an absolute mechanical speed; hold the first and last pair outside the curve. */
-template<class Gain = float, class Speed = float>
-struct SpeedPiPoint {
-    Gain kp, ki;
-    Speed upper_rps;
-};
-} // namespace libecu::motor_config
-
 namespace libecu {
 
 struct RollingIntegralLimit {

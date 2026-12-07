@@ -19,8 +19,8 @@ one short critical section. Mode transitions may also seed or reset state.
 compiled-out selection and leave the PWM and regulator state intact.
 `in.field_rate` and `out.field` exist only when open loop is enabled
 (see the [port configuration](PORTING_GUIDE.md#1-port-boundary)).
-On STM32, the speed PI runs at 1 kHz by default; filtered mechanical feedback,
-temperature, the setpoint ramp, scheduled gains and the rolling integral limit update at 100 Hz.
+On STM32, the speed PI runs at 1 kHz by default; mechanical feedback, temperature,
+the setpoint ramp and the rolling integral limit update at 100 Hz.
 
 ## Requested and effective drive modes
 
@@ -53,17 +53,17 @@ speed PI sets the current demand in amperes. In torque mode (`MODE=2`),
 `out.pll.angle_steps` and electrical speed in `out.pll.speed_steps_s` still
 describe the **rotor**. `in.current_speed_rps` is the filtered mechanical
 speed in revolutions per second, signed relative to the drive direction.
-For MOTOR_1, `in.velocity_feedback_rps` uses a qualified period of six Hall sectors
-for the outer PI's speed error, scheduled gains and rolling integral limit.
+For MOTOR_1, `in.velocity_feedback_rps` uses qualified Hall periods for the outer PI's
+speed error and rolling integral limit. Once a full electrical turn is qualified, the
+most recent sector supplies the PI speed at low speed; faster turns use the full period.
 The monitor and standstill gates retain the independently filtered PLL speed.
 The Hall capture IRQ dates transitions; period arithmetic and filtering run
-at 100 Hz. See the [speed and current cascade](software.md#speed-loop-tuning).
+at 100 Hz. See [PLL angle and Hall speed](software.md#implemented-pll-angle-and-hall-speed).
 With the bridge off, acquisition can continue tracking the coasting rotor.
 
 Six-step regulates the conducting shunt; FOC regulates d/q current. `v_d`,
 `v_q` and phase duties are outputs. Reads and writes of the former `AT+EMODE`
-and `AT+DUT` commands return `ERROR`. Moving along the speed-gain curve preserves
-the integral in amperes. A live manual `AT+SPID` change to `Kp` adjusts the integral
+and `AT+DUT` commands return `ERROR`. A live `AT+SPID` change to `Kp` adjusts the integral
 to preserve the last current command at the same error. Changing current-PI gains
 resets that regulator's history.
 

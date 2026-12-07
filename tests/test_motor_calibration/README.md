@@ -16,18 +16,17 @@ FOC can also accept one common pair.
 
 Related regressions:
 
-* `tests/test_pi_interface/run.sh` checks both motors' gain tables and a four-point
-  test curve with two slopes and a plateau: signed feedback, interpolation, endpoint
-  clamping and per-tick integral coefficients in float and fixed. It also checks the
-  positive speed-PI integral cap:
+* `tests/test_pi_interface/run.sh` checks each motor's calibrated speed PI in float and fixed:
+  applied current and stored integral must match the trapezoidal response as feedback changes sign.
+  It also checks the positive speed-PI integral cap:
   12 A through 0.125 mechanical rev/s (including reverse motion in the
   commanded-direction frame), then +16 A per rev/s up to the board/motor
   current rail. The JK42 fixture keeps its configured integral limit.
 * `tests/test_command_processor/run.sh` boots the shared main and verifies
   the 20 A default board rail, a 45 A board, lower board limits, both motor
   limits and the independent −6 A braking floor.
-* `tests/test_control/run.sh float|fixed|numeric-fixed` verifies MOTOR_1's
-  0.125–1 RPS transition and constant 11/3 at higher speeds, including both endpoints
-  of each integral step, live `AT+SPID?` and manual override.
+* `tests/test_control/run.sh float|fixed|numeric-fixed` checks constant gains across
+  signed speeds on both motors. It compares current on each PI tick, including
+  saturation and back-calculation on MOTOR_1, and checks live `AT+SPID` edits and readback after restart.
   The [100/500 Hz comparison](../test_speed_pi_rate/README.md)
   drives the speed controller with the same 100 Hz measured feedback in both runs.

@@ -45,7 +45,7 @@ struct MotorInput {
 #if LIBECU_FOC_DUTY_TELEMETRY
     P::Duty foc_modulation{};      // Slow telemetry derived from a coherent dq/bus sample.
 #endif
-    P::Speed velocity_feedback_rps{}; // Filtered mechanical feedback for the outer speed PI.
+    P::Speed velocity_feedback_rps{}; // Mechanical feedback for the outer speed PI.
 
     bool openLoop() const noexcept {
         return LIBECU_ENABLE_OPEN_LOOP && control_mode == ControlMode::OPEN_LOOP && !braking;

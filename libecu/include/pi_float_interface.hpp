@@ -117,15 +117,10 @@ public:
     }
 
     /** @brief Apply both speed-PI output rails before anti-windup. */
-    template<bool SampledKi = false>
     Output updateNativeBounded(Input error, int saturation, Output integral_ceiling,
-                               Output floor, Output ceiling, StepGain previous_ki_step = {}) noexcept {
-        return kernel_.template updateBounded<SampledKi>(error, saturation, integral_ceiling,
-                                                         floor, ceiling, previous_ki_step);
+                               Output floor, Output ceiling) noexcept {
+        return kernel_.updateBounded(error, saturation, integral_ceiling, floor, ceiling);
     }
-
-    /** @brief Select calibrated native gains for a sample without rebasing the integrator. */
-    void applySampleGains(const Gains& gains) noexcept { kernel_.applyGains(gains, nullptr); }
 
     /** @brief Clear accumulated state. */
     void reset() noexcept { kernel_.reset(); }
