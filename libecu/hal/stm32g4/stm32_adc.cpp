@@ -12,6 +12,7 @@
  */
 
 #include "stm32_adc.hpp"
+#include "../stm32_phase_capture.hpp"
 #include "main.h"  // board pin map, supplied by the port's include path
 
 // Hardware handles (defined in main.cpp)
@@ -365,6 +366,25 @@ uint32_t Stm32Adc::getRawAdcValue(PwmChannel channel) {
 uint32_t Stm32Adc::getRawAdcValue() {
     // Preserve the public current/bus sum scale; regular DMA is physical 12-bit.
     return INJECTED_SAMPLE_SUM * regularFrame().bus;
+}
+
+void Stm32Adc::capturePhaseGains(Stm32PhaseCapture& capture, bool outputs_enabled) noexcept {
+    // Five microseconds on each side of TOP cover dead time, settling and both x2 ranks.
+    const unsigned half_window = SystemCoreClock / 200000;
+    const bool ready = outputs_enabled && (TIM1->BDTR & TIM_BDTR_MOE) && (ADC1->ISR & ADC2->ISR & ADC_ISR_JEOS) &&
+                       TIM1->ARR > half_window && TIM1->CNT <= TIM1->ARR - half_window;
+    capture.carrier([&] {
+        if (!ready || !Stm32PhaseCapture::wideWindow(*TIM1, half_window)) return false;
+        ADC1->ISR = ADC_ISR_JEOS;
+        ADC2->ISR = ADC_ISR_JEOS;
+        return true;
+    }, [&](uint16_t* raw) {
+        if (!ready) return false;
+        raw[0] = ADC1->JDR1;
+        raw[1] = ADC2->JDR1;
+        raw[2] = ADC2->JDR2;
+        return true;
+    });
 }
 
 uint32_t Stm32Adc::getRawTemperatureAdcValue() {

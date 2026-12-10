@@ -30,6 +30,7 @@ namespace libecu {
 
 class CommandProcessor;
 class BldcController;
+class PhaseGainEstimator;
 
 /**
  * @brief Hardware facts the ECU needs but cannot derive
@@ -152,6 +153,9 @@ public:
      * @return true while the brake is engaged; false when unsupported
      */
     virtual bool brakeEngaged() noexcept { return false; }
+
+    /** @brief Offer one qualified raw three-phase frame on the foreground control tick, if available. */
+    virtual void samplePhaseGains(PhaseGainEstimator&) noexcept {}
 };
 
 /**

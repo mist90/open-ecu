@@ -28,7 +28,7 @@ inline constexpr unsigned hall_erratic_percent = 35, hall_min_edges = 10;
 // Hall PLL gains are continuous-time: Kp [1/s], Ki [1/s²]. The PLL applies the PWM period.
 #ifdef MOTOR_1
 #define BLDC_NUM_POLES 40
-#define BLDC_MAX_CURRENT 45.0f
+#define BLDC_MAX_CURRENT 60.0f
 #define BLDC_MIN_CURRENT  -6.0f
 #define BLDC_MAX_SPEED 12.0f
 #define BLDC_MAX_ACCELERATION 2.0f

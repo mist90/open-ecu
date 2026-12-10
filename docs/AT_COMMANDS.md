@@ -321,6 +321,14 @@ Derivation: placing the PI zero on the plant pole (`Ti = L/R`) gives
 `kp = L·ω_c` and `ki = R·ω_c`. See `tuneFocCurrentPi()` in
 `libecu/include/current_loop_tuning.hpp`.
 
+### Relative phase-current gains (AT+PHGAIN)
+
+`AT+PHGAIN?*487B\r\n` reads the estimated multipliers in **U,V,W** order, with
+mean 1 (not amperes). Example: `+PHGAIN:0.87500,1.12500,1.00000\r\nOK\r\n`.
+`+PHGAIN:NA\r\nOK\r\n` means no usable estimate. The command has no setter.
+Collecting or reading [the estimate](software.md#relative-phase-current-gains)
+does not modify current feedback, protections or Flash.
+
 ### FOC Angle Offset (AT+FANG)
 
 Set or read the electrical angle offset between the PLL's Hall-derived step
@@ -835,6 +843,7 @@ ERROR\r\n
 | `AT+ALGO?` | Query | -- | `+ALGO:0` |
 | `AT+FPID=<kp>,<ki>` | Set | any float | `OK` |
 | `AT+FPID?` | Query | -- | `+FPID:2.1991,2067.2000` |
+| `AT+PHGAIN?` | Query | -- | `+PHGAIN:0.87500,1.12500,1.00000` or `+PHGAIN:NA` |
 | `AT+FANG=<deg>` | Set | -360.0 .. 360.0 | `OK` |
 | `AT+FANG?` | Query | -- | `+FANG:-60.00` |
 | `AT+PLLID=<kp>,<ki>` | Set | any float | `OK` |

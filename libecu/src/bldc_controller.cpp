@@ -822,13 +822,14 @@ LIBECU_SLOW_PATH bool BldcController::updateBraking() noexcept {
     }
 
     Current limit, step;
+    const Current service_limit = std::min(limits_.max_current, drive_brake::service_max);
     Speed reference{};
     const uint32_t sector = io_.out.hall.periodOrdinal();
     if (parking) {
         limit = drive_brake::parkingCurrent(active ? sector - parking_origin_ : 0, rpm);
         step = number_v<Current, drive_brake::parking_slew_a_s, ActiveTiming::SPEED_PI_HZ>;
     } else {
-        limit = (protection_ & ServiceBrake) ? limits_.max_current : drive_brake::undervoltage_max;
+        limit = (protection_ & ServiceBrake) ? service_limit : drive_brake::undervoltage_max;
         if (low_voltage) limit = std::min(limit, scaleInteger<Current>(rps, drive_brake::undervoltage_a_per_rps));
         step = number_v<Current, drive_brake::brake_slew_a_s, ActiveTiming::SPEED_PI_HZ>;
         if (brake_bridge_limiting_)
@@ -847,7 +848,7 @@ LIBECU_SLOW_PATH bool BldcController::updateBraking() noexcept {
         // Overspeed requests a positive braking magnitude; convert to physical Iq only at publication.
         amps = numberCast<Current>(pi_speed_controller_.updateNativeBounded(
             numberCast<SpeedPi::Input>(measured - reference), backwards ? saturation : -saturation,
-            numberCast<SpeedPi::Output>(limits_.max_current), {}, numberCast<SpeedPi::Output>(amps)));
+            numberCast<SpeedPi::Output>(service_limit), {}, numberCast<SpeedPi::Output>(amps)));
     }
     __asm__ volatile("" : : "m"(amps) : "memory");
     CriticalSection lock;

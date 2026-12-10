@@ -47,6 +47,8 @@ controller supervises temperature and bus voltage and uses debounced Hall faults
 An active brake always requires a legal Hall sector, even in open loop.
 `LIBECU_BRAKE_PROFILE` names the header providing its service, parking and
 low-voltage brake characteristics and manual throttle rearm policy.
+The profile sets `drive_brake::service_max` in native current units; the
+service-brake command is limited by both this magnitude and the drive rating.
 With this profile `AT+DMODE=3` selects `PARKING`; `DMODE?` reports the requested mode during a suspension.
 
 Manual-input ports supply the normalized `throttle_deadband`. With

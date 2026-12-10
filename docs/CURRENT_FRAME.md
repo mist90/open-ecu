@@ -15,7 +15,9 @@ STM32 ports run this tick at **20 kHz (50 µs)**, but enter it differently:
   calls [`motor_controller_pwm_interrupt_handler()`](../STM32G431/Core/Src/board.cpp)
   on the **down-counting** TIM1 update only. Both timer extrema raise update
   events; only one runs control. TIM1 also triggers dual injected ADCs with
-  hardware ×2 oversampling. The callback does not check JEOS.
+  hardware ×2 oversampling. The control tick does not wait for JEOS. The
+  optional [phase-gain sample](software.md#relative-phase-current-gains) requires
+  JEOS on both ADCs before using the three raw sums.
 
 Both ports service regular auxiliary DMA from the 1-kHz SysTick. It does not
 poll injected currents or run a rotor tick. Hall input capture (TIM5 on F410,

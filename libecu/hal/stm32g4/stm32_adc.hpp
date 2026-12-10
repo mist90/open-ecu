@@ -9,6 +9,7 @@
 #include "../../include/adc_interface.hpp"
 
 namespace libecu {
+class Stm32PhaseCapture;
 
 /**
  * @brief Dual injected phase currents and SysTick-owned regular auxiliary DMA
@@ -55,6 +56,8 @@ public:
     uint32_t getRawAdcValue(PwmChannel channel) override;
     uint32_t getRawAdcValue() override;
     uint32_t getRawTemperatureAdcValue() override;
+    /** @brief Latch a fresh dual injected sequence for the slow gain estimator. */
+    void capturePhaseGains(Stm32PhaseCapture& capture, bool outputs_enabled) noexcept;
 
     /**
      * @brief Read potentiometer and convert to output

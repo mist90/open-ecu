@@ -92,6 +92,7 @@ bool Stm32Pwm::initialize(uint32_t frequency, uint16_t dead_time_ns) {
 }
 
 void Stm32Pwm::setChannelState(PwmChannel channel, PwmState state) {
+    phase_capture.invalidate();
     const uint32_t index = static_cast<uint32_t>(channel);
     if (index > 2) return;
     const uint32_t shift = 4 * index;
@@ -125,6 +126,7 @@ void Stm32Pwm::updateNativeDutyCycle(NativeDuty u, NativeDuty v, NativeDuty w) {
 }
 
 void Stm32Pwm::enable(bool enabled) {
+    phase_capture.invalidate();
 #ifdef PWM_TIMING_BENCH
     // Timing firmware cannot energize the inverter, regardless of AT commands.
     enabled = false;
@@ -141,6 +143,7 @@ void Stm32Pwm::enable(bool enabled) {
 void Stm32Pwm::apply() { HAL_TIM_GenerateEvent(&timer_, TIM_EVENTSOURCE_COM); }
 bool Stm32Pwm::startTimebase() noexcept { return HAL_TIM_Base_Start(&timer_) == HAL_OK; }
 void Stm32Pwm::trip() noexcept {
+    phase_capture.invalidate();
     faulted_ = true;
     __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&timer_);
 }

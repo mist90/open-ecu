@@ -26,7 +26,7 @@ constexpr double TARGET_RPS = 155.0 / 60.0, TURN = 6.2831853071795864769;
 constexpr double DT = 1.0 / CARRIER_HZ, RADIUS_M = 0.760 / TURN;
 constexpr double KT = 1.5 * (BLDC_NUM_POLES / 2) * BLDC_KE_V_S_PER_RAD_E;
 static_assert(CARRIER_HZ == 16000 && SYSTICK_HZ == 500 && SLOW_HZ == 100 && CARRIER_HZ % SYSTICK_HZ == 0);
-static_assert(SECTORS == 120 && BLDC_MAX_CURRENT == 45 && BLDC_MIN_CURRENT == -6);
+static_assert(SECTORS == 120 && BLDC_MAX_CURRENT == 60 && BLDC_MIN_CURRENT == -6);
 
 void require(bool ok, const char* message) {
     if (!ok) { std::fprintf(stderr, "FAIL at carrier tick %u: %s\n", carrier_tick, message); std::exit(1); }

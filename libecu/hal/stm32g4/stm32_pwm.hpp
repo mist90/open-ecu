@@ -7,6 +7,7 @@
 #define LIBECU_STM32_PWM_HPP
 
 #include "../../include/pwm_interface.hpp"
+#include "../stm32_phase_capture.hpp"
 
 namespace libecu {
 
@@ -15,6 +16,8 @@ namespace libecu {
  */
 class Stm32Pwm : public PwmInterface {
 public:
+    Stm32PhaseCapture phase_capture;
+    bool outputsEnabled() const noexcept { return enabled_ && !faulted_; }
     /**
      * @brief Constructor
      * @param htim Timer handle (TIM1) - pass as void* to avoid header dependencies

@@ -26,10 +26,10 @@ PWM compares set the phase voltages; the model returns 12-bit phase-current and 
 libecu's ADC conversion. It checks the PWM window, −6 to +20 A command rails, a separate 25 A
 phase-current budget, valid Hall transitions and that parking clears torque.
 
-The two-axis RL model gets pole count, phase resistance, inductance and back-EMF constant from the
-[MOTOR_1 calibration](../../libecu/include/motor_config.hpp). Its own rotor angle determines
-back-EMF and Hall edges; integrated phase currents determine torque. No ideal speed, angle or
-requested current is fed back to the controller. The free wheel uses the
+The [two-axis RL wheel model](../ride_efficiency/dynamics.hpp) gets pole count, phase resistance,
+inductance and back-EMF constant from the [MOTOR_1 calibration](../../libecu/include/motor_config.hpp).
+Its own rotor angle determines back-EMF and Hall edges; integrated phase currents determine torque.
+No ideal speed, angle or requested current is fed back to the controller. The free wheel uses the
 [speed-loop fixture's](../test_speed_loop/README.md) inertia and bearing drag. The 80 kg case
 adds `mass × radius²` to the inertia and `0.008 × mass × g × radius` to rolling torque
 (`radius = 0.760 m / 2π`). Ideal Hall placement, no slip and one ideal current sample per phase

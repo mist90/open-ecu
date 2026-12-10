@@ -3,6 +3,7 @@
  * @brief Capture-independent ADC sum scaling, calibration and auxiliary isolation
  */
 #include "adc_interface.hpp"
+#include "phase_gain_estimator.hpp"
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
@@ -20,6 +21,41 @@ public:
     uint32_t getRawTemperatureAdcValue() override { return 1500; }
 };
 
+static int phaseGainChecks() {
+    using libecu::PhaseGainEstimator;
+    PhaseGainEstimator line, noise, implausible, separated, summed;
+    const uint16_t source[][3] = {{1500, 2400, 2350}, {1580, 2400, 2280}, {1500, 2480, 2260}};
+    for (unsigned i = 0; i < 5000; ++i) {
+        const auto& s = source[i%3];
+        const int x = (int(s[0]) - 1500) / 80, y = (int(s[1]) - 2400) / 80;
+        const uint16_t collinear[]{uint16_t(1800 + 24*x), uint16_t(2300 - 8*x), uint16_t(2150 - 16*x)};
+        const uint16_t weak[]{uint16_t(1800 + x), uint16_t(2300 + y), uint16_t(2150 - x - y)};
+        const uint16_t skew[]{s[0], s[1], uint16_t(2350 - 160*x - 80*y)};
+        line.observe(collinear);
+        noise.observe(weak);
+        implausible.observe(skew);
+        // Two branches with different offsets; the jump between them must never enter a difference.
+        const unsigned bias = (i%2) * 950;
+        const uint16_t branch[]{uint16_t(s[0]+bias), uint16_t(s[1]+bias/2), uint16_t(s[2]-bias)};
+        const uint16_t rail[]{0, 1900, 3000};
+        separated.observe(rail, 2047);
+        separated.observe(branch, 2047);
+        const uint16_t high[]{uint16_t(4095 + 3600*x), uint16_t(4095 + 3600*y),
+                              uint16_t(4095 - 3150*x - 4050*y)};
+        summed.observe(high, UINT16_MAX, 2);
+    }
+    for (auto* unavailable : {&line, &noise, &implausible}) {
+        const auto r = unavailable->estimate();
+        if (r.gains[0] || r.gains[1] || r.gains[2]) return 1;
+    }
+    for (auto* valid : {&separated, &summed}) {
+        const auto r = valid->estimate();
+        if (r.gains[0] != 3584 || r.gains[1] != 4608 || r.gains[2] != 4096) return 1;
+        for (auto n : r.counts) if (n != 64) return 1;
+    }
+    return 0;
+}
+
 int main() {
     Adc plain, summed;
     for (unsigned phase = 0; phase < 3; ++phase) summed.currents[phase] *= 2;
@@ -30,6 +66,7 @@ int main() {
     auto check = [&](bool ok, const char* text) {
         if (!ok) { ++failures; std::printf("FAIL: %s\n", text); }
     };
+    check(phaseGainChecks() == 0, "relative phase fit: full-rank excitation, ADC regions, rails and long x2 sums");
     const libecu::TemperatureSensorParameters ntc{4700.0f, 10000.0f, 3435.0f};
     check(plain.initialize(calibration, divider, ntc), "normal scale initializes");
     calibration.injected_sample_sum = 2;

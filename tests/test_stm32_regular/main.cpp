@@ -3,6 +3,7 @@
  */
 #include "main.h"
 #include "stm32_adc.hpp"
+#include "../../libecu/hal/stm32_phase_capture.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +47,9 @@ extern "C" void enable_interrupts() {
     --critical_depth;
 }
 uint32_t time_us() { return 0; }
+#if !defined(STM32F410Rx)
+uint32_t SystemCoreClock = 170000000;
+#endif
 
 static bool cachedValues(const uint32_t* expected) {
     return adc->getRawAdcValue() == expected[0] * Stm32Adc::INJECTED_SAMPLE_SUM &&
@@ -338,6 +342,78 @@ static void map(uintptr_t address, size_t length) {
         std::perror("fake peripheral mapping"); std::exit(EXIT_FAILURE);
     }
 }
+static void phaseCapture() {
+    newDriver();
+    Stm32PhaseCapture capture;
+    PhaseGainEstimator estimator;
+    constexpr unsigned scale = Stm32Adc::INJECTED_SAMPLE_SUM;
+    auto carrier = [&](int p, int q) {
+        ADC1->JDR1 = scale * (1890 + 8*p);
+#if defined(STM32F410Rx)
+        ADC1->JDR2 = scale * (2060 + 8*q);
+        ADC1->JDR3 = scale * (2140 - 7*p - 9*q);
+        adc->captureInjected();
+        adc->capturePhaseGains(capture);
+#else
+        ADC2->JDR1 = scale * (2060 + 8*q);
+        ADC2->JDR2 = scale * (2140 - 7*p - 9*q);
+        adc->capturePhaseGains(capture, true);
+#endif
+    };
+    auto complete = [&] {
+#if !defined(STM32F410Rx)
+        ADC1->ISR = ADC2->ISR = ADC_ISR_JEOS;
+#endif
+    };
+    TIM1->ARR = 2500;
+    TIM1->CCER = TIM_CCER_CC1NE | TIM_CCER_CC2NE | TIM_CCER_CC3NE;
+    TIM1->BDTR = TIM_BDTR_MOE;
+    TIM1->CCR1 = TIM1->CCR2 = TIM1->CCR3 = 500;
+    TIM1->CNT = 1000;
+    const int p[]{0, 3, 1, -1}, q[]{0, 1, 4, -1};
+    for (unsigned i = 0; i < 80; ++i) {
+        capture.service(estimator, scale);
+        complete(); carrier(0, 0);
+        complete(); carrier(0, 0);
+        complete(); carrier(p[i%4], q[i%4]);
+    }
+    capture.service(estimator, scale);
+    const auto good = estimator.estimate();
+    check(good.gains[0] == 3584 && good.gains[1] == 4608 && good.gains[2] == 4096,
+          "three real injected ranks at the native scale reach the foreground fit");
+    for (unsigned i = 0; i < 30; ++i) {
+        complete();
+        if (i%2) TIM1->CCR1 = TIM1->ARR; // Old or new preload is too narrow.
+        carrier(0, 0);
+        TIM1->CCR1 = i%2 ? 500 : TIM1->ARR;
+        complete(); carrier(0, 0);
+        TIM1->CCR1 = 500;
+        complete(); carrier(15, -12);
+        capture.service(estimator, scale);
+    }
+    auto unchanged = [&] {
+        const auto now = estimator.estimate();
+        return std::memcmp(&now, &good, sizeof(good)) == 0;
+    };
+    check(unchanged(), "both duty generations must qualify");
+    for (int reason = 0; reason < 4; ++reason) {
+        complete(); carrier(0, 0);
+        complete(); carrier(0, 0);
+        if (reason == 0) TIM1->BDTR = 0;
+        if (reason == 1) capture.invalidate();
+#if !defined(STM32F410Rx)
+        if (reason == 2) ADC2->ISR = 0; // U finished but W has not.
+        if (reason == 3) TIM1->CNT = TIM1->ARR - 1; // JDR may change during the read.
+#else
+        if (reason >= 2) break;
+#endif
+        carrier(20, -14);
+        capture.service(estimator, scale);
+        check(unchanged(), "gate-off, changed topology or incomplete acquisition must not train");
+        TIM1->BDTR = TIM_BDTR_MOE;
+        TIM1->CNT = 1000;
+    }
+}
 int main() {
     // These are anonymous process pages, never /dev/mem or a physical board.
     map(0x20000000, 0x10000);
@@ -346,7 +422,7 @@ int main() {
     map(0x48000000, 0x10000);
     map(0x50000000, 0x10000);
 #endif
-    configuration(); acquisition(); failuresAndWrap();
+    configuration(); acquisition(); failuresAndWrap(); phaseCapture();
     std::printf("STM32 regular DMA %s, sum=%u: %d checks, %d failures\n",
                 CONTROL_PROFILE_NAME, Stm32Adc::INJECTED_SAMPLE_SUM, checks, failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;

@@ -198,6 +198,7 @@ int main(void)
     while (1) {
         // motor control loop
         if (board.takeControlTick()) {
+            board.samplePhaseGains(motor_controller.phaseGains());
 #if defined(THROTTLE_BRAKE_CONTROL) && defined(LIBECU_BRAKE_PROFILE)
             update_manual();
 #elif defined(THROTTLE_BRAKE_CONTROL)

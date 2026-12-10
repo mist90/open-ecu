@@ -265,6 +265,7 @@ extern "C" void board_adc_interrupt() {
     if (controller->pwmInterruptHandler() && console->wantsCurrentSample()) {
         console->captureCurrentSample(controller->io());
     }
+    if (pwm_driver.phase_capture.pending()) adc_driver.capturePhaseGains(pwm_driver.phase_capture);
     const uint32_t cycles = DWT->CYCCNT - started;
     if (cycles > f410_diagnostics.max_current_loop_cycles) f410_diagnostics.max_current_loop_cycles = cycles;
     const bool selected = f410_timing_capture.remaining &&
@@ -425,6 +426,9 @@ public:
     PwmInterface& pwm() noexcept override { return pwm_driver; }
     HallInterface& hall() noexcept override { return hall_sensor; }
     AdcInterface* adc() noexcept override { return &adc_driver; }
+    void samplePhaseGains(PhaseGainEstimator& gains) noexcept override {
+        pwm_driver.phase_capture.service(gains, Stm32Adc::INJECTED_SAMPLE_SUM);
+    }
     CommandProcessor& createConsole(BldcController& motor) noexcept override {
         static UartCommandBridge<> bridge(&motor);
         return bridge;

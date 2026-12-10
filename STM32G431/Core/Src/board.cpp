@@ -216,6 +216,8 @@ extern "C" void motor_controller_pwm_interrupt_handler(void)
         if (motor_controller->pwmInterruptHandler() && command_processor->wantsCurrentSample()) {
             command_processor->captureCurrentSample(motor_controller->io());
         }
+        if (pwm_driver.phase_capture.pending())
+            adc_driver.capturePhaseGains(pwm_driver.phase_capture, pwm_driver.outputsEnabled());
     }
 #ifdef BENCH_PROFILING
     if (pwm_bench_profile.remaining != 0) {
@@ -368,6 +370,9 @@ public:
     PwmInterface&  pwm() noexcept override  { return pwm_driver; }
     HallInterface& hall() noexcept override { return hall_sensor; }
     AdcInterface*  adc() noexcept override  { return &adc_driver; }
+    void samplePhaseGains(PhaseGainEstimator& gains) noexcept override {
+        pwm_driver.phase_capture.service(gains, Stm32Adc::INJECTED_SAMPLE_SUM);
+    }
 
     CommandProcessor& createConsole(BldcController& controller) noexcept override
     {

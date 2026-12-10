@@ -112,8 +112,8 @@ static void calibratedSpeedResponse() {
 template<class P>
 static void rollingCurve() {
     // Signed mechanical speed in rev/s, independent of the electrical Hall-step schedule.
-    for (float cap : {6.f, 12.f, 17.375f, 20.f, 45.f}) {
-        for (float speed : {-4.f, 0.f, 0.0625f, 0.125f, 0.25f, 0.625f, 1.5f, 2.1875f, 8.f}) {
+    for (float cap : {6.f, 12.f, 17.375f, 20.f, 45.f, 60.f}) {
+        for (float speed : {-4.f, 0.f, 0.0625f, 0.125f, 0.25f, 0.625f, 1.5f, 2.1875f, 3.125f, 8.f}) {
             const auto actual = rollingIntegralCeiling<P, motor_config::rolling_integral>(
                 numberCast<typename P::Speed>(speed), numberCast<typename P::Current>(cap));
 #ifdef MOTOR_1
@@ -313,7 +313,7 @@ int main() {
     rollingCurve<FixedProfile>();
 #ifdef MOTOR_1
     rollingLoadTrace(20.f);
-    rollingLoadTrace(45.f);
+    rollingLoadTrace(BLDC_MAX_CURRENT);
 #endif
     dynamicRailTrace<FloatProfile::PiTypes, 500>();
     dynamicRailTrace<FixedProfile::SpeedPiTypes, 100>();

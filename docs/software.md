@@ -123,7 +123,7 @@ feedback, and a zero request at standstill clears the residual PI output.
 
 | Setting | Value |
 |---|---:|
-| Current output limits | -6 to +20 A on the STM32 ports |
+| Traction current command | -6 to +20 A on the STM32 ports (the `MOTOR_1` ceiling is +60 A) |
 | Speed-PI integral limits | -4 A to a rolling upper bound: 12 A through 0.125 RPS, then +16 A per RPS up to the current limit |
 | Normal speed setpoint | 2 rev/s² rising; 1 rev/s² falling |
 | Speed-PI gains (all speeds) | Kp = 46 A/RPS, Ki = 20 A/(RPS·s) |
@@ -553,6 +553,22 @@ with hysteresis. Small nonzero demands and zero-current regulation while
 rotating retain feedback.
 
 Source: [feedback filter](../libecu/include/current_feedback_filter.hpp).
+
+### Relative phase-current gains
+
+The foreground control tick takes at most one independently measured U/V/W ADC
+triple. Neither reconstructed currents nor gate-off frames are observations.
+STM32F410 and STM32G431 qualify the low-side window of both compare generations;
+G431 retains the unshifted ×2 ADC sums.
+
+For changes `u,v,w` in raw counts, minimize `Σ(kU·u + kV·v + kW·w)²` with
+`kU+kV+kW=3`. Set `x=u−w`, `y=v−w`, `s=u+v+w`: five integer sums
+`Σx², Σxy, Σy², Σxs, Σys` suffice. All three phases may change at once.
+The history has half weight after 4096 contributing differences. Queries solve
+the 2×2 system; weak or nearly collinear changes, fewer than eight changes of
+either sign on U or V, or any gain outside 0.75…1.25 give no estimate.
+[`AT+PHGAIN?`](AT_COMMANDS.md#relative-phase-current-gains-atphgain) reads
+the diagnostic result. It lasts until reset and is never applied to the currents.
 
 ## Polygon voltage limiting
 

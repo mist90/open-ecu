@@ -7,6 +7,7 @@
 #include "../../include/adc_interface.hpp"
 
 namespace libecu {
+class Stm32PhaseCapture;
 class Stm32Adc final : public AdcInterface {
 public:
     /// @brief Shared calibration scale: one original12-bit conversion per phase.
@@ -19,6 +20,8 @@ public:
     bool initializeHardware() noexcept;
     /** @brief Publish one complete three-phase12-bit scan per PWM-triggered JEOC. */
     void captureInjected() noexcept;
+    /** @brief Latch the measured JEOC triple if both PWM generations qualified all three shunts. */
+    void capturePhaseGains(Stm32PhaseCapture& capture) noexcept;
     /** @brief SysTick-only: collect a complete Vbus/NTC/pot DMA scan and start the next.
      *  @return false on a latched DMA/ADC error or a scan missing its next 1 ms tick.
      */

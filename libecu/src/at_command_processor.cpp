@@ -212,10 +212,11 @@ namespace {
 enum class CommandId : uint8_t {
     Unknown,
     Spd, Cur, Mode, DMode, Spid, Cpid, PllId, Pll, HStatus, HClear, Ver, Status, Tm, Osc, Maxvals,
-    Algo, Fpid, Fang, Acc
+    Algo, Fpid, Fang, Acc, PhaseGains
 };
 
 CommandId matchCommand(const char* cmd) noexcept {
+    if (std::strcmp(cmd, "PHGAIN?") == 0) return CommandId::PhaseGains;
     if (std::strncmp(cmd, "MAXVALS", 7) == 0) return CommandId::Maxvals;
     if (std::strncmp(cmd, "ACC", 3) == 0) return CommandId::Acc;
     if (std::strncmp(cmd, "ALGO", 4) == 0) return CommandId::Algo;
@@ -300,13 +301,25 @@ void AtCommandProcessor::processCommand() noexcept {
                             id == CommandId::Algo || id == CommandId::Fpid || id == CommandId::Fang ||
                             id == CommandId::Spid || id == CommandId::Cpid ||
                             id == CommandId::PllId || id == CommandId::Acc ||
-                            id == CommandId::Status || id == CommandId::Maxvals);
+                            id == CommandId::Status || id == CommandId::Maxvals || id == CommandId::PhaseGains);
     if (needsController && controller_ == nullptr) {
         sendError();
         return;
     }
 
     switch (id) {
+    case CommandId::PhaseGains: {
+        const auto result = controller_->phaseGains().estimate();
+        if (result.gains[0]) {
+            constexpr float unit = PhaseGainEstimator::UNIT;
+            char text[40];
+            std::snprintf(text, sizeof(text), "%.5f,%.5f,%.5f",
+                          result.gains[0] / unit, result.gains[1] / unit, result.gains[2] / unit);
+            sendResponse("PHGAIN", text);
+        } else sendResponse("PHGAIN", "NA");
+        sendOk();
+        break;
+    }
     case CommandId::Spd: {
         if (query) {
             const auto speed = readInput<&MotorInput::current_speed_rps>(*controller_);

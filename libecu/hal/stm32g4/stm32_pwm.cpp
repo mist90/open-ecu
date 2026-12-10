@@ -230,6 +230,7 @@ void setOcMode(TIM_TypeDef* tim, uint32_t channel_index, uint32_t mode) noexcept
 } // namespace
 
 void Stm32Pwm::setChannelState(PwmChannel channel, PwmState state) {
+    phase_capture.invalidate();
     // Deliberately NOT gated on enabled_. It used to be, and that made
     // setNeutral() a no-op at boot: the OFF states were dropped, so CCER kept
     // the channel-enable bits HAL_TIM_PWM_Start() had set, and the bridge was
@@ -311,6 +312,7 @@ void Stm32Pwm::enable(bool enable) {
     if (!(enable ^ enabled_))
         return;
 
+    phase_capture.invalidate();
     enabled_ = enable;
 
     GPIO_InitTypeDef GPIO_InitStruct = {0};
@@ -344,6 +346,7 @@ void Stm32Pwm::enable(bool enable) {
 }
 
 void Stm32Pwm::trip() noexcept {
+    phase_capture.invalidate();
     faulted_ = true;
     CLEAR_BIT(static_cast<TIM_HandleTypeDef*>(htim_)->Instance->BDTR, TIM_BDTR_MOE);
 }

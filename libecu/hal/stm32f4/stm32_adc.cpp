@@ -2,6 +2,7 @@
  * @brief Fixed IHM08M1 channels: PA0,PC1,PC0,PA1; PC2 NTC and PA4 pot
  */
 #include "stm32_adc.hpp"
+#include "../stm32_phase_capture.hpp"
 #include "board_config.hpp"
 #include "pwm_timing_bench.hpp"
 #include "critical_section.hpp"
@@ -84,6 +85,18 @@ void Stm32Adc::captureInjected() noexcept {
     injected_[1] = ADC1->JDR2;
     injected_[2] = ADC1->JDR3;
     ++samples_;
+}
+void Stm32Adc::capturePhaseGains(Stm32PhaseCapture& capture) noexcept {
+    // 1 us trigger lead + 1 us dead time + 2 us shunt settling; also covers rank W.
+    constexpr unsigned half_window = ihm08::ADC_LEAD_TICKS +
+        (ihm08::DEAD_TIME_NS + ihm08::CURRENT_SETTLING_NS) / (1000000000 / ihm08::TIMER_CLOCK_HZ);
+    capture.carrier([] {
+        return (TIM1->BDTR & TIM_BDTR_MOE) && Stm32PhaseCapture::wideWindow(*TIM1, half_window + 1);
+    }, [&](uint16_t* raw) {
+        if (!(TIM1->BDTR & TIM_BDTR_MOE)) return false;
+        for (unsigned i = 0; i < 3; ++i) raw[i] = injected_[i];
+        return true;
+    });
 }
 bool Stm32Adc::serviceRegular(uint32_t now_us) noexcept {
     constexpr uint32_t dma_errors = DMA_LISR_TEIF0 | DMA_LISR_DMEIF0 | DMA_LISR_FEIF0;

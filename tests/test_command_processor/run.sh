@@ -23,7 +23,7 @@ for profile in float fixed; do
             done
             # Distinguish the board rail (including a value below the 12 A rolling
             # base) from the motor rail when the inverter has current to spare.
-            for drive_limit in 8.5 45 60; do
+            for drive_limit in 8.5 45 60 75; do
                 echo "Drive current cap: profile=$profile motor=$motor manual=$manual board=$drive_limit A"
                 TEST_BOARD_DRIVE_LIMIT_A=$drive_limit "$build_dir/test"
             done

@@ -3,6 +3,7 @@
 #include "bldc_controller.hpp"
 #include "motor_config.hpp"
 #include "../../STM32F410/Core/Inc/board_config.hpp"
+#include "../ride_efficiency/dynamics.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -11,12 +12,13 @@
 #include <limits>
 
 using namespace libecu;
+using dynamics::kt;
+using dynamics::sectors;
+using dynamics::Wheel;
 namespace {
 constexpr unsigned Hz = ActiveTiming::CURRENT_HZ, slow = ActiveTiming::SPEED_HZ;
-constexpr unsigned systick = ActiveTiming::SYSTICK_HZ, sectors = 3 * BLDC_NUM_POLES;
-constexpr double turn = 6.283185307179586, dt = 1. / Hz, radius = .760 / turn;
-constexpr double flux = BLDC_KE_V_S_PER_RAD_E, R = BLDC_R_PHASE_OHM, L = BLDC_L_PHASE_H;
-constexpr double kt = 1.5 * (BLDC_NUM_POLES / 2) * flux, extra_nm = 3 * kt;
+constexpr unsigned systick = ActiveTiming::SYSTICK_HZ;
+constexpr double extra_nm = 3 * kt;
 
 // Both profiles drive the same virtual bridge. Use the public IHM08M1 electrical scales;
 // individual switching edges, dead time and the ADC sampling aperture are not simulated.
@@ -46,10 +48,10 @@ void need(bool ok, const char* message) {
     }
 }
 
-struct Drive final : PwmInterface, HallInterface, AdcInterface {
+struct Drive final : PwmInterface, HallInterface, AdcInterface, dynamics::PhaseFrame {
     bool enabled = false;
     uint8_t sector = 0;
-    double ia = 0, ib = 0, alpha_v = 0, beta_v = 0, peak_phase_a = 0;
+    double peak_phase_a = 0;
     bool initialize(uint32_t, uint16_t) override { return true; }
     bool initialize() override { return true; }
     void enable(bool b) override { enabled = b; }
@@ -115,34 +117,6 @@ MotorControlParams params() {
     return p;
 }
 
-struct Wheel {
-    double n = 0, position, id = 0, iq = 0;
-    const double inertia, drag, response = -std::expm1(-dt * R / L);
-    explicit Wheel(double kg, double initial)
-        : position(initial), inertia(.00625 + kg * radius * radius),
-          drag(kt * .656 + .008 * kg * 9.80665 * radius)
-    {}
-    int sector() const { return int(std::floor(position + .5)); }
-    void step(Drive& io, double load) {
-        // Fixed alpha/beta voltages from one carrier's PWM. Over this short interval approximate
-        // the sinusoidal EMF at its midpoint and integrate the RL response and its mean exactly.
-        const double omega = n * turn * (BLDC_NUM_POLES / 2);
-        const double theta = (position - 1) * turn / 6 + omega * dt * .5;
-        const double s = std::sin(theta), c = std::cos(theta);
-        const double a_eq = (io.alpha_v + flux * omega * s) / R, b_eq = (io.beta_v - flux * omega * c) / R;
-        const double avg = response * L / (dt * R);
-        const double mean_a = a_eq + (io.ia - a_eq) * avg, mean_b = b_eq + (io.ib - b_eq) * avg;
-        io.ia += (a_eq - io.ia) * response;
-        io.ib += (b_eq - io.ib) * response;
-        id = c * mean_a + s * mean_b;
-        iq = -s * mean_a + c * mean_b;
-        const double predicted = n + dt * kt * (iq - .0484 * n) / (turn * inertia);
-        const double loss = dt * (drag + load) / (turn * inertia);
-        const double next = predicted - std::clamp(predicted, -loss, loss);
-        position += .5 * (n + next) * dt * sectors;
-        n = next;
-    }
-};
 enum Scene {
     Quiet,
     Pulse,
@@ -229,7 +203,7 @@ void run(double kg, const MotorControlParams& tuning, Scene scene, double initia
          double peak_load_nm = extra_nm, float step_rate = BLDC_MAX_DECELERATION) {
     tick = 0;
     Drive io;
-    Wheel wheel(kg, initial);
+    Wheel wheel(kg, initial, 1. / Hz);
     need(io.AdcInterface::initialize(sensor, bus_divider, ntc), "ADC init");
     BldcController motor(io, io, tuning, &io);
     need(motor.setPllGains(BLDC_PLL_KP, BLDC_PLL_KI) && motor.initialize(), "controller init");

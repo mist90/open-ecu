@@ -734,6 +734,18 @@ static void testAtLifecycle() {
     BldcController controller(pwm, hall, makeParams());
     Console console(controller);
     CommandProcessor& processor = console;
+    check(console.command("AT+PHGAIN?") == "+PHGAIN:NA\r\nOK\r\n", "gain estimate starts unavailable");
+    check(console.command("AT+PHGAIN=1,1,1") == "ERROR\r\n" && console.command("AT+PHGAINX?") == "ERROR\r\n",
+          "phase gain query is read-only and requires an exact name");
+    for (unsigned i = 0; i < 128; ++i) {
+        const int p[] = {0, 3, 1, -1}, q[] = {0, 1, 4, -1};
+        const int u = p[i % 4], v = q[i % 4];
+        const uint16_t raw[]{uint16_t(1800 + 8*u), uint16_t(2100 + 8*v), uint16_t(2200 - 7*u - 9*v)};
+        controller.phaseGains().observe(raw);
+    }
+    check(console.command("AT+PHGAIN?") == "+PHGAIN:0.87500,1.12500,1.00000\r\nOK\r\n",
+          "AT reports normalized physical channel gains when all three codes change together");
+    console.clearOutput();
     check(console.isTelemetryEnabled() && !console.isPllTelemetryEnabled() &&
           !console.isHallTelemetryEnabled(), "AT telemetry defaults are retained");
     check(!processor.wantsCurrentSample(), "AT capture is opt-in");
@@ -1211,7 +1223,7 @@ static void testBrakeEnvelope() {
     Hall hall;
     Adc adc;
     auto params = makeParams();
-    params.max_current = 45;
+    params.max_current = BLDC_MAX_CURRENT;
     params.algorithm = DriveAlgorithm::FOC;
     params.speed_pi.kp = 11;
     params.speed_pi.ki = 3;
@@ -1296,7 +1308,7 @@ static void testBrakeEnvelope() {
         const float error = 9.f - reference();
         const float demand = error * (motor_config::speed_pi_kp + .5f * seconds * motor_config::speed_pi_ki);
         check(std::fabs(error - 4.f * seconds) < .003f &&
-              std::fabs(amps() - std::min(demand, params.max_current)) < .002f,
+              std::fabs(amps() - std::min(demand, 45.f)) < .002f,
               "reverse service brake integrates the error ramp and applies the current rail");
     }
     sample(-540, 5 * ActiveTiming::SPEED_PI_HZ - ActiveTiming::SPEED_PI_HZ / 2);
@@ -1378,7 +1390,7 @@ static void testNoRegeneration() {
         Pwm pwm;
         Hall hall;
         auto params = makeParams();
-        params.max_current = 45;
+        params.max_current = BLDC_MAX_CURRENT;
         params.speed_pi.kp = 20;
         BldcController drive(pwm, hall, params);
         check(drive.initialize(), "regeneration fixture initializes");
@@ -1392,7 +1404,7 @@ static void testNoRegeneration() {
             drive.setTargetSpeed(0);
             drive.update();
             const auto amps = [&] { return numberCast<float>(io.in.target_current); };
-            check(amps() == (direction > 0 ? -6 : 45), "ordinary speed PI retains its own -6/+45 A rails");
+            check(amps() == (direction > 0 ? -6 : 60), "ordinary speed PI has independent -6/+60 A rails");
             drive.setDriveProtection(false, false, false);
             drive.updateSpeedPi();
             check(!drive.driveProtectionActive() && !amps(), "regen ban cuts the PI's opposing current in either frame");

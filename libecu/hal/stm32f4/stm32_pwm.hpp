@@ -5,10 +5,12 @@
 #define LIBECU_STM32F4_PWM_HPP
 #include "stm32f4xx_hal.h"
 #include "../../include/pwm_interface.hpp"
+#include "../stm32_phase_capture.hpp"
 
 namespace libecu {
 class Stm32Pwm final : public PwmInterface {
 public:
+    Stm32PhaseCapture phase_capture;
     bool initialize(uint32_t frequency, uint16_t dead_time_ns) override;
     void setChannelState(PwmChannel channel, PwmState state) override;
     void updateDutyCycle(float u, float v, float w) override;

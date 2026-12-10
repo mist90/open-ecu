@@ -27,6 +27,7 @@
 #include "hall_monitor.hpp"
 #include "hall_period_speed.hpp"
 #include "measured_dq_monitor.hpp"
+#include "phase_gain_estimator.hpp"
 #ifdef LIBECU_BRAKE_PROFILE
 #include LIBECU_BRAKE_PROFILE
 #endif
@@ -442,6 +443,8 @@ public:
 
     /** @brief Live native I/O; read after PWM completion or under a reader's CriticalSection. */
     const MotorIo& io() const noexcept { return io_; }
+    /** @brief Foreground diagnostic shared by the board sampler and read-only console queries. */
+    PhaseGainEstimator& phaseGains() noexcept { return phase_gains_; }
 
     /**
      * @brief Get motor control parameters (configured limits)
@@ -596,6 +599,7 @@ private:
      */
     void applyAccelerationLimit(Speed target_speed) noexcept;
 
+    PhaseGainEstimator phase_gains_;
 };
 
 } // namespace libecu

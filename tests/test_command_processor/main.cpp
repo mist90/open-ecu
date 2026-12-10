@@ -76,7 +76,7 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
     check(speed_kp == 46.f && speed_ki == 20.f, "MOTOR_1 boots with the calibrated speed PI on every port");
     check(params.acceleration_rate == 2.f && params.deceleration_rate == 1.f && params.shape_velocity_error,
           "MOTOR_1 boots with 2 RPS/s up, 1 RPS/s down and shaped speed error");
-    const float positive_limit = std::min(45.f, board.max_drive_current_a);
+    const float positive_limit = std::min(60.f, board.max_drive_current_a);
     check(params.speed_pi.integral_max == positive_limit, "rolling I headroom cannot exceed the drive rail");
     using FocGain = ActiveNumericProfile::Gain;
     check(foc_kp == numberCast<float>(constant<FocGain>(0.549775f)) &&
