@@ -541,7 +541,7 @@ Each line is a newline-terminated tuple (uses `\n` only, not `\r\n`):
 | cur_speed | float | Current measured speed in RPS |
 | duty | float | Six-step duty or reported FOC modulation depth |
 | tgt_cur | float | Target current in Amperes |
-| meas_cur | float | Measured current in amperes. Builds with `LIBECU_RAW_CURRENT_TELEMETRY` report the latest sample; other builds apply the configured low-pass filter. Use `AT+OSC` for consecutive unfiltered current samples. |
+| meas_cur | float | Measured current in amperes: in FOC, `Iq` in FORWARD and `−Iq` in REVERSE; in six-step, current in the conducting DOWN phase. Builds with `LIBECU_RAW_CURRENT_TELEMETRY` report the latest sample; other builds apply the configured low-pass filter. Use `AT+OSC` for consecutive unfiltered current samples. |
 | bus_volt | float | Bus voltage in Volts |
 | pll_angle | float | PLL rotor angle in steps (0.0-6.0, one electrical period) |
 | temp | float | NTC temperature in degrees Celsius (PB14). `-273.0` means the sensor read open or the conversion failed -- not a cold motor. Above `max_temperature_c` (see [AT+MAXVALS](#maximum-values-atmaxvals)) the drive trips to NEUTRAL |

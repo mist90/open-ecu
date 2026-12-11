@@ -337,10 +337,9 @@ inputs to the XOR only and are never enabled as outputs.
 The ADC is triggered **once per full PWM period**, by the falling OC4REF
 while counting up, 1 µs before the CNT peak. The three current conversions
 take about 3×(15+12)/25 MHz = **3.24 µs**, plus a small trigger synchronization.
-The JEOC handler snapshots U/V/W, checks raw overcurrent and runs the controller
+The JEOC handler snapshots U/V/W, checks phase overcurrent and runs the controller
 once: one 12-bit scan and one control frame per 50 µs. `captureInjected()` returns
-`void`. There is no second software scan, pairing/window-fallback state or
-trigger switching for a second conversion.
+`void`. There is no software retrigger or pairing of conversions from different scans.
 
 Unlike the G431, the currents are sampled sequentially, with no internal
 PGA and no hardware oversampling. Each current's sample-and-hold aperture
@@ -360,6 +359,17 @@ exceed `sqrt(3)/2 × 0.95 ≈ 0.82273`. Each retained shunt therefore has at
 least 8.86 µs of low-side window. Even the earliest aperture starts after
 the 1 µs dead time and the 2 µs settling budget (UM1996 T-noise + T-rise);
 the latest aperture ends before its low-side switch turns off.
+
+The F410 caches CCR1/2/3 after each control update for the **next** scan.
+At 20 kHz the last qualifying steady CCR for U/V/W is 2100/2208/2311 out of
+2500. If the write may have missed the counter valley, both possible opening
+edges must leave settling time; the new compare sets the closing edge.
+FOC protection checks all three unfiltered, offset-corrected currents against
+±25 A. With two valid shunts it reconstructs the third as the negative sum
+and tells FOC to use the same pair; fewer than two latch `ADC_FAILURE`.
+After entering FOC, one zero-vector frame primes the history with the raw
+trip still active. Six-step keeps its direct raw checks. The diagnostic ADC
+codes, hardware break and 95% duty ceiling are unchanged.
 
 The voltage-vector limit is applied before modulation, so the current
 regulators' anti-windup uses the same available voltage range as the PWM
@@ -387,7 +397,7 @@ loop; the virtual field never overwrites them.
 * `max_current_loop_cycles`: maximum JEOC-to-controller/OSC completion interval;
 * `overruns`: the whole-frame guard, including recorder bookkeeping, reaches
   5000 cycles or finds a new JEOC pending on exit;
-* `faults`: bitmask — 1=BKIN, 2=|I|>25 A, 4=Vbus<10 V, 8=ADC/DMA/stale,
+* `faults`: bitmask — 1=BKIN, 2=|I|>25 A, 4=Vbus<10 V, 8=ADC/DMA/stale or insufficient FOC shunts,
   16=ISR overrun, 32=out-of-range NTC while driving, 64=current-input
   calibration failed;
 * `hall_captures`: hardware TIM5 captures after the digital filter;
