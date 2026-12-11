@@ -460,12 +460,14 @@ ed = Id* - filtered_Id     Vd_requested = Kp_d*ed + integral_d
 eq = Iq* - filtered_Iq     Vq_requested = Kp_q*eq + integral_q
 ```
 
-`MOTOR_1` sets two independent pairs in `motor_config.hpp`:
+`motor_config.hpp` contains the `MOTOR_1` base gains measured on STM32F410/IHM08M1.
+Each port's `ecu_config.hpp` supplies separate multipliers for q-axis `Kp` and `Ki`.
 
-| Axis | Calibration | Kp (V/A) | Ki (V/(A·s)) |
-|---|---|---:|---:|
-| d | `foc_d_current_pi` | 0.549775 | 516.792 |
-| q | `foc_q_current_pi` | 0.008590234375 | 8.074875 |
+| Axis | Port | Kp multiplier | Ki multiplier | Kp (V/A) | Ki (V/(A·s)) |
+|---|---|---:|---:|---:|---:|
+| d | All | 1 | 1 | 0.549775 | 516.792 |
+| q | STM32F410 | 1 | 1 | 0.549775 | 8.074875 |
+| q | STM32G431 | 1/64 | 1 | 0.008590234375 | 8.074875 |
 
 Each PI uses the full signed current error at every speed. JK42BLS01 uses the same model-derived pair on both axes.
 

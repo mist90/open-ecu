@@ -102,8 +102,7 @@ libecu::MotorControlParams makeMotorParams(const libecu::BoardInfo& board_info) 
         ? libecu::CurrentFilterOrder::FIRST_ORDER : libecu::CurrentFilterOrder::OFF;
     motor_params.foc.current_filter_cutoff_hz = board_info.current_feedback_filter_hz;
 
-    motor_params.foc_current_regulator = {libecu::motor_config::foc_d_current_pi,
-                                          libecu::motor_config::foc_q_current_pi};
+    motor_params.foc_current_regulator = libecu::FocAlgorithm::defaultCurrentPiTuning();
 
     return motor_params;
 }

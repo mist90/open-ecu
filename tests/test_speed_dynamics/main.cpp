@@ -106,7 +106,7 @@ MotorControlParams params() {
     p.measured_speed_lpf_alpha = .5f;
     p.speed_pi = {motor_config::speed_pi_kp, motor_config::speed_pi_ki, p.max_current, p.min_current,
                   std::min(p.max_current, motor_config::speed_integral_max_a), -4, 2};
-    p.foc_current_regulator = {motor_config::foc_d_current_pi, motor_config::foc_q_current_pi};
+    p.foc_current_regulator = FocAlgorithm::defaultCurrentPiTuning();
     p.foc.max_duty_cycle = p.max_duty_cycle;
     p.foc.max_modulation = std::min(max_duty, ihm08::MAX_MODULATION);
     p.foc.low_side_clamped_pwm = ihm08::LOW_SIDE_CLAMPED_PWM;

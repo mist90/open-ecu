@@ -10,8 +10,9 @@ NUMERIC_PROFILE=fixed tests/test_speed_dynamics/run.sh --hall-load
 tests/test_speed_dynamics/run.sh --step-down 1 /tmp/step-down.csv
 ```
 
-`DYNAMICS_PORT` selects the STM32 port's `ecu_config.hpp`; `NUMERIC_PROFILE` selects `float` or
-`fixed`. Both ports default to a 20 kHz current loop, 1 kHz speed PI and 100 Hz service. Set
+`DYNAMICS_PORT` selects the STM32 port's `ecu_config.hpp`, including the q-axis PI gain scales;
+`NUMERIC_PROFILE` selects `float` or `fixed`. Both ports default to a 20 kHz current loop,
+1 kHz speed PI and 100 Hz service. Set
 `SPEED_PI_HZ=100` for the slower PI comparison. The default run exercises the production
 MOTOR_1 speed PI (Kp/Ki = 46/20) and exits nonzero on a failed response budget. An optional
 path keeps the 2 ms trace, including `effective_kp` and `effective_ki` read from the controller.
@@ -67,8 +68,8 @@ before returning a nonzero status.
 at a 9 RPS setpoint, then checks the response for 20 s. The rising slope stays
 at 2 RPS/s; the argument overrides the falling slope at the step (0 disables it).
 The default 1 RPS/s falling ramp retained PLL lock in both steps on the STM32
-fixture in float and fixed point. With 46/20 the standard 80 kg launch reaches
-90% in 4.924 s on both profiles. Three free-wheel checks still fail on both boards:
+fixture in float and fixed point. With 46/20 and both q gains set to 1/64 of d,
+the standard 80 kg launch reached 90% in 4.924 s on both profiles. Three free-wheel checks failed on both boards:
 after the brake pulse at 4 RPS the tail spans 115.84 RPM (float) or 116.15 RPM
 (fixed), above the 5 RPM limit. At the 8 and 9 RPS sweep plateaus the spans are
 6.73 and 7.24 RPM (float), or 6.71 and 7.02 RPM (fixed), above the 6 RPM limit.
@@ -83,7 +84,7 @@ of PLL loss after removal and a sustained return to 1 RPS (±2%) after each chan
 ```sh
 tests/test_speed_dynamics/run.sh --current-pi > /tmp/current-pi.csv
 # One case: peak brake torque (N·m), d Kp/Ki, q Kp/Ki. Zero peak disables the added load.
-tests/test_speed_dynamics/run.sh --current-pi 1.11024 .549775 516.792 .008590234375 8.074875
+tests/test_speed_dynamics/run.sh --current-pi 1.11024 .549775 516.792 .549775 8.074875
 ```
 
 The default sweep compares 16 fixed d/q tunings, including the configured pair. Each starts from

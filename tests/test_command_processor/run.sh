@@ -3,19 +3,29 @@ set -euo pipefail
 cd "$(dirname "$0")"
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/command-processor.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
+motors=(jk42 scooter)
+manuals=(off on)
+config_dir=../../STM32G431/Core/Inc
+board_flags=(-DTEST_MOTOR1_Q_KP_DIVISOR=64)
+if [[ ${1:-} == f410 ]]; then
+    motors=(scooter)
+    manuals=(off)
+    config_dir=../../STM32F410/Core/Inc
+    board_flags=(-DTEST_MOTOR1_Q_KP_DIVISOR=1)
+fi
 for profile in float fixed; do
-    flags=()
+    flags=("${board_flags[@]}")
     if [[ $profile == fixed ]]; then flags+=(-DECU_FIXED_NUMERIC); fi
-    for motor in jk42 scooter; do
+    for motor in "${motors[@]}"; do
         motor_flags=()
         if [[ $motor == scooter ]]; then motor_flags+=(-DMOTOR_1); fi
-        for manual in off on; do
+        for manual in "${manuals[@]}"; do
             manual_flags=()
             if [[ $manual == on ]]; then manual_flags+=(-DTHROTTLE_BRAKE_CONTROL); fi
             # Deliberately link the real firmware main without AT or CRC sources.
             g++ -std=c++17 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
                 -fsanitize=undefined -fno-sanitize-recover=all "${flags[@]}" "${motor_flags[@]}" "${manual_flags[@]}" \
-                -I../../STM32G431/Core/Inc -I../../libecu/include -o "$build_dir/test" main.cpp \
+                -I"$config_dir" -I../../libecu/include -o "$build_dir/test" main.cpp \
                 ../../libecu/src/{main,bldc_controller,foc_algorithm,hall_monitor,motor_pll,six_step_algorithm}.cpp
             for cutoff in 0 1000 1250 2000; do
                 echo "Protocol lifecycle and boot defaults: profile=$profile motor=$motor manual=$manual filter=$cutoff"

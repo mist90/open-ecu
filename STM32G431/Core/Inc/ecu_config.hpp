@@ -19,6 +19,7 @@ inline constexpr float MAX_BUS_VOLTAGE = 36.0f, MAX_DRIVE_CURRENT_A = 20.0f;
 
 namespace libecu {
 inline constexpr float throttle_deadband = 0.01f;
+inline constexpr float motor1_foc_q_kp_scale = 1.0f / 64, motor1_foc_q_ki_scale = 1.0f;
 // HAL_IncTick and the regular ADC/DMA service share the 1 ms HAL SysTick.
 using ActiveTiming = ControlTiming<20000, 100, LIBECU_SPEED_PI_HZ, 1000>;
 #ifdef ECU_FIXED_NUMERIC

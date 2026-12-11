@@ -12,6 +12,7 @@
 #define LIBECU_SPEED_PI_HZ 100
 #endif
 namespace libecu {
+inline constexpr float motor1_foc_q_kp_scale = 1.0f / 64, motor1_foc_q_ki_scale = 1.0f;
 inline constexpr unsigned reciprocal_min_v = 34, reciprocal_max_v = 44;
 inline constexpr unsigned current_cap_fall_a_s = 500, current_cap_recovery_a_s = 50;
 using ActiveTiming = ControlTiming<TEST_CURRENT_HZ, 100, LIBECU_SPEED_PI_HZ>;

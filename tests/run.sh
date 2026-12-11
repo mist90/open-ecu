@@ -88,6 +88,7 @@ for suite in test_*; do
                 ;;
             test_command_processor)
                 run '' bash ./run.sh
+                if [[ -d ../STM32F410 ]]; then profiles f410; fi
                 ;;
             test_speed_dynamics)
                 for port in STM32F410 STM32G431; do

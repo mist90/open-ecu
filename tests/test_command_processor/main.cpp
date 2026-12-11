@@ -81,8 +81,9 @@ void testMotorDefaults(BldcController& controller, const BoardInfo& board) {
     using FocGain = ActiveNumericProfile::Gain;
     check(foc_kp == numberCast<float>(constant<FocGain>(0.549775f)) &&
           foc_ki == numberCast<float>(constant<FocGain>(516.792f)) &&
-          params.foc_current_regulator.q.kp == 0.008590234375f && params.foc_current_regulator.q.ki == 8.074875f,
-          "scooter boots with independent filtered d/q PI gains");
+          params.foc_current_regulator.q.kp == 0.549775f / TEST_MOTOR1_Q_KP_DIVISOR &&
+          params.foc_current_regulator.q.ki == 8.074875f,
+          "scooter boots with the port's d/q PI gains");
     check(std::fabs(current_kp - 0.183260f) < 0.0001f && std::fabs(current_ki - 172.264f) < 0.002f,
           "scooter six-step PI still follows the model and the test board's 24 V bus");
 #else
@@ -298,6 +299,13 @@ public:
         controller_->setCurrent(-100.f);
         check(numberCast<float>(controller_->io().in.target_current) == -6.f, "board drive rating does not change the braking floor");
         controller_->setDriveMode(DriveMode::NEUTRAL);
+#ifdef MOTOR_1
+        const auto& tuning = controller_->getParams().foc_current_regulator;
+        check(controller_->setFocCurrentPi(1.f, 64.f) &&
+              tuning.d.kp == 1.f && tuning.d.ki == 64.f &&
+              tuning.q.kp == 1.f / TEST_MOTOR1_Q_KP_DIVISOR && tuning.q.ki == 1.f,
+              "two-value FPID retuning preserves the port's q:d ratios");
+#endif
         std::printf("Command processor lifecycle: %u checks, %u failures\n", checks, failures);
         std::exit(failures == 0 ? 0 : 1);
     }

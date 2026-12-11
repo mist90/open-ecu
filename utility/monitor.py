@@ -593,7 +593,9 @@ class ContinuousTab(QWidget):
 
         self.plot_currents = pg.PlotWidget()
         self.plot_currents.setMinimumHeight(250)
-        _style_plot(self.plot_currents, "Current", bottom_label="Time (s)")
+        _style_plot(self.plot_currents, "Current (FOC: Iq)", bottom_label="Time (s)")
+        self.plot_currents.setToolTip("FOC: target and measured q-axis current (Iq) in amperes, "
+                                      "relative to the selected drive direction. In 6-step: phase current.")
         self.plot_currents.enableAutoRange(x=False)
         self.curve_cur_tgt  = self.plot_currents.plot(name="target_current",   pen=pg.mkPen("#aa00ff", width=2))
         self.curve_cur_meas = self.plot_currents.plot(name="measured_current", pen=pg.mkPen("#00ffff", width=2))

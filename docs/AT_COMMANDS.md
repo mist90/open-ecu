@@ -300,9 +300,10 @@ the host does not set them.
 ### FOC Current PI Parameters (AT+FPID)
 
 The query reports the d-axis `kp,ki`. Setting this pair also scales the q gains
-using the motor calibration's respective q:d ratios (both 1/64 for MOTOR_1;
-both 1 for JK42). If a calibrated d gain is zero, the corresponding q gain
-stays at its calibrated value. A rejected command leaves both loops unchanged.
+using the effective `MOTOR_1` calibration: STM32F410 sets q to `kp,ki/64`;
+STM32G431 sets q to `kp/64,ki/64`. JK42 sets both axes equally.
+If a calibrated d gain is zero, the corresponding q gain stays at its calibrated
+value. A rejected command leaves both loops unchanged.
 
 | | |
 |---|---|
@@ -314,8 +315,7 @@ stays at its calibrated value. A rejected command leaves both loops unchanged.
 > **These are not `AT+CPID` numbers.** The FOC regulators output **volts**
 > (kp in V/A, ki in V/(A·s)) and see one phase; the six-step regulator outputs
 > **duty** and sees two phases in series. For MOTOR_1 at 31.3 V the six-step
-> gains are ≈0.141 / 132 (500-Hz design input). The [motor calibration](../libecu/include/motor_config.hpp)
-> sets the FOC d pair to 0.549775 / 516.792 and q to 0.008590234375 / 8.074875.
+> gains are ≈0.141 / 132 (500-Hz design input). See the [FOC gains by port](software.md#ordinary-dq-pi-strategy).
 
 Derivation: placing the PI zero on the plant pole (`Ti = L/R`) gives
 `kp = L·ω_c` and `ki = R·ω_c`. See `tuneFocCurrentPi()` in
@@ -541,7 +541,7 @@ Each line is a newline-terminated tuple (uses `\n` only, not `\r\n`):
 | cur_speed | float | Current measured speed in RPS |
 | duty | float | Six-step duty or reported FOC modulation depth |
 | tgt_cur | float | Target current in Amperes |
-| meas_cur | float | Measured current in amperes. Builds with `LIBECU_RAW_CURRENT_TELEMETRY` report the latest sample; other builds apply the configured low-pass filter. Use `AT+OSC` for consecutive unfiltered current samples. |
+| meas_cur | float | Measured current in amperes: in FOC, `Iq` in FORWARD and `−Iq` in REVERSE; in six-step, current in the conducting DOWN phase. Builds with `LIBECU_RAW_CURRENT_TELEMETRY` report the latest sample; other builds apply the configured low-pass filter. Use `AT+OSC` for consecutive unfiltered current samples. |
 | bus_volt | float | Bus voltage in Volts |
 | pll_angle | float | PLL rotor angle in steps (0.0-6.0, one electrical period) |
 | temp | float | NTC temperature in degrees Celsius (PB14). `-273.0` means the sensor read open or the conversion failed -- not a cold motor. Above `max_temperature_c` (see [AT+MAXVALS](#maximum-values-atmaxvals)) the drive trips to NEUTRAL |
