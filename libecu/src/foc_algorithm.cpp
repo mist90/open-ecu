@@ -51,8 +51,7 @@ bool FocAlgorithm::setParams(const FocParams& params) noexcept {
 }
 
 FocAlgorithm::CurrentPiTuning FocAlgorithm::sharedCurrentPiTuning(float kp, float ki) noexcept {
-    constexpr auto tuning = defaultCurrentPiTuning();
-    constexpr auto d = tuning.d, q = tuning.q;
+    constexpr auto d = motor_config::foc_d_current_pi, q = motor_config::foc_q_current_pi;
     const float q_kp = d.kp != 0 ? kp * (q.kp / d.kp) : q.kp;
     const float q_ki = d.ki != 0 ? ki * (q.ki / d.ki) : q.ki;
     return {{kp, ki}, {q_kp, q_ki}};

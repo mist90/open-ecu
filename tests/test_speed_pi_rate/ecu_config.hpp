@@ -6,7 +6,6 @@
 #include "numeric_profiles.hpp"
 
 namespace libecu {
-inline constexpr float motor1_foc_q_kp_scale = 1.0f / 64, motor1_foc_q_ki_scale = 1.0f;
 using ActiveTiming = ControlTiming<16000, 100, TEST_SPEED_PI_HZ, 500>;
 using ActiveNumericProfile = FixedProfile;
 using ActivePiProfile = FixedProfile;

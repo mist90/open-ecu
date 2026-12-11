@@ -206,16 +206,7 @@ public:
 
     /// @brief Independent d and q gains in V/A and V/(A·s); publish both or neither.
     bool setCurrentPiGains(const CurrentPiTuning& tuning) noexcept;
-    /// @brief Motor PI gains with the board's current-sense correction applied.
-    static constexpr CurrentPiTuning defaultCurrentPiTuning() noexcept {
-        auto q = motor_config::foc_q_current_pi;
-#ifdef MOTOR_1
-        q.kp *= motor1_foc_q_kp_scale;
-        q.ki *= motor1_foc_q_ki_scale;
-#endif
-        return {motor_config::foc_d_current_pi, q};
-    }
-    /// @brief Two-value tuning sets the d pair and retains the calibrated q:d ratios for this port.
+    /// @brief Two-value tuning sets the d pair and retains the motor's calibrated q:d gain ratios.
     bool setCurrentPiGains(float kp, float ki) noexcept;
     static CurrentPiTuning sharedCurrentPiTuning(float kp, float ki) noexcept;
     /** @brief Validate and convert outside the critical section; publish with the integrator reset. */

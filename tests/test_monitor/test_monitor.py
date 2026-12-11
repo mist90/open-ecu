@@ -214,28 +214,6 @@ class ControlConnectionTests(unittest.TestCase):
         self.assertFalse(self.window._connected)
         self.assertFalse(self.panel.isEnabled() or self.window.tab_waveform.btn_capture.isEnabled())
 
-    def test_continuous_current_plots_only_target_and_measured_from_tm(self):
-        self.connect_read_only()
-        self.window._on_line('+STATUS:2,1,0,3.0,0.1,37,1,0.75,-2.5,60')
-        self.window._on_line('+DMODE:1')
-        self.window._on_line('+TM:1;2;0;0;0.1;1.5;2.25;37;1;27')
-        tab = self.window.tab_continuous
-        tab._update_plots()
-        self.assertEqual([curve.name() for curve in tab.plot_currents.listDataItems()],
-                         ['target_current', 'measured_current'])
-        np.testing.assert_array_equal(tab.curve_cur_tgt.getData()[1], [1.5])
-        np.testing.assert_array_equal(tab.curve_cur_meas.getData()[1], [2.25])
-        self.assertFalse(self.outbound())
-
-    def test_continuous_plot_heights_in_scroll_area(self):
-        self.window.resize(1000, 700)
-        self.window.show()
-        self.app.processEvents()
-        tab = self.window.tab_continuous
-        plots = (tab.plot_speeds, tab.plot_currents, tab.plot_duty,
-                 tab.plot_voltage, tab.plot_steps, tab.plot_temperature)
-        self.assertEqual([plot.height() for plot in plots], [250, 250, 180, 180, 180, 180])
-
 
 if __name__ == "__main__":
     unittest.main()

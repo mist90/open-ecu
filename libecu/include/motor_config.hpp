@@ -85,7 +85,7 @@ inline constexpr float velocity_error_alpha = 1.f/80; // 100 Hz service, ~0.8 s.
 // more than worst-case excursion.
 #define BLDC_ILOOP_BW_HZ        500.0f
 inline constexpr FocPiGains foc_d_current_pi{0.549775f, 516.792f};
-inline constexpr FocPiGains foc_q_current_pi{foc_d_current_pi.kp, foc_d_current_pi.ki / 64};
+inline constexpr FocPiGains foc_q_current_pi{0.008590234375f, 8.074875f};
 #else
 // JK42BLS01, FOC qualified unloaded on STM32G431 at 20 V.
 #define BLDC_NUM_POLES 8

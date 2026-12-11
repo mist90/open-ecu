@@ -9,11 +9,8 @@ STM32 ports run this tick at **20 kHz (50 µs)**, but enter it differently:
 - **STM32F410:** [`ADC_IRQHandler`](../STM32F410/Core/Src/stm32f4xx_it.c)
   calls [`board_adc_interrupt()`](../STM32F410/Core/Src/board.cpp). JEOC
   marks the end of one timer-triggered 12-bit U/V/W scan. The port captures
-  all three ranks and checks phase overcurrent and auxiliary freshness before
-  the control call. After the FOC priming frame, if only two shunt samples are valid, protection
-  and control use the same pair to reconstruct the third phase. Fewer than two
-  valid samples latch `ADC_FAILURE`. At 100 Hz the port checks that injected
-  samples are still arriving.
+  all three ranks and checks raw overcurrent and auxiliary freshness before
+  the control call. At 100 Hz it checks that injected samples are still arriving.
 - **STM32G431:** [`HAL_TIM_PeriodElapsedCallback`](../STM32G431/Core/Src/stm32g4xx_it.c)
   calls [`motor_controller_pwm_interrupt_handler()`](../STM32G431/Core/Src/board.cpp)
   on the **down-counting** TIM1 update only. Both timer extrema raise update

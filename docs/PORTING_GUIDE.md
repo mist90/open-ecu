@@ -14,9 +14,7 @@ Keep the application in `libecu/src/main.cpp` and implement a board factory in
 - Supply `createBoard()`, a monotonic `time_us()`, and nesting-safe critical
   sections which restore the previous interrupt-mask state.
 - Provide `ecu_config.hpp`: `ActiveTiming`, `ActiveNumericProfile`,
-  `ActivePiProfile` and a distinguishable firmware version. For `MOTOR_1`, set
-  `motor1_foc_q_kp_scale` and `motor1_foc_q_ki_scale` for the board's current sensor;
-  `1.0f` uses the corresponding motor gain directly.
+  `ActivePiProfile` and a distinguishable firmware version.
 - Implement the PWM, Hall and ADC interfaces under `libecu/hal/<platform>/`.
 
 The controller defaults to supporting both open-loop field generation and
@@ -31,11 +29,11 @@ velocity and torque still use Hall/PLL tracking and no field generator is built.
 bus voltage, requested and actual dead time, positive drive-current and duty/modulation limits, the
 low-side-clamped PWM choice and `current_feedback_filter_hz` for the current
 sensing front end. Motor poles, electrical model and PI tuning
-belong in `motor_config.hpp`, together with the base per-axis FOC PI gains and rolling
+belong in `motor_config.hpp`, together with the per-axis FOC PI gains and rolling
 integral ceiling. The maximum positive current command is the lower of the motor
 limit and `BoardInfo::max_drive_current_a`. The port independently enforces its
 measured-current limits. For example, the
-[F410 phase-current trip](NUCLEO_F410RB_IHM08M1.md#hardware-overcurrent-protection)
+[F410 raw-current trip](NUCLEO_F410RB_IHM08M1.md#hardware-overcurrent-protection)
 parks the bridge. A port that enables `LIBECU_SPEED_PI_CURRENT_CAP` can also narrow
 both PI output rails with `updateProtectionCap()` before a hard trip.
 

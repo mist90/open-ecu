@@ -3,7 +3,6 @@
  */
 #include "main.h"
 #include "board_config.hpp"
-#include "current_sampling.hpp"
 #include "stm32_pwm.hpp"
 #include "stm32_adc.hpp"
 #include "stm32_hall_sensor.hpp"
@@ -33,7 +32,6 @@ bool uart_ready = false;
 uint32_t interrupt_depth = 0;
 uint32_t saved_primask = 0;
 int32_t zero_counts[3]{};
-ihm08::FocSampleWindow foc_window;
 constexpr int32_t CURRENT_TRIP_COUNTS =
     static_cast<int32_t>(libecu::Stm32Adc::INJECTED_SAMPLE_SUM * 25.0f * ihm08::SHUNT_OHMS *
                          ihm08::CURRENT_GAIN * 4095.0f / ihm08::ADC_REFERENCE);
@@ -236,25 +234,16 @@ extern "C" void board_adc_interrupt() {
     // makes entry+body slightly conservative by those few cycles.
     const uint32_t timing_entry_cycles = timing ?
         (entry_control & TIM_CR1_DIR ? TIM1->ARR - entry_count : TIM1->ARR + entry_count) : 0;
+    // Protect every PWM frame using its original, unaveraged12-bit conversions.
+    if (controller && controller->getDriveMode() != libecu::DriveMode::NEUTRAL) {
+        for (unsigned phase = 0; phase < 3; ++phase) {
+            const int32_t delta = int32_t(adc_driver.getRawAdcValue(static_cast<libecu::PwmChannel>(phase)))
+                                - zero_counts[phase];
+            if (delta > CURRENT_TRIP_COUNTS || delta < -CURRENT_TRIP_COUNTS) trip(OVERCURRENT);
+        }
+    }
     ++f410_diagnostics.samples;
     if (!controller) return;
-    const bool driving = controller->getDriveMode() != libecu::DriveMode::NEUTRAL;
-    const bool foc = driving && controller->io().in.usesFoc();
-    if (!foc || (TIM1->SR & TIM_SR_COMIF)) {
-        foc_window.invalidate();
-        TIM1->SR = ~TIM_SR_COMIF;
-    }
-    // On FOC entry the COM event can fall inside the scan. Hold onEnter's zero vector for one clean frame.
-    const bool priming = foc && !foc_window.ready();
-    auto current = ihm08::CurrentFrame::AllMeasured;
-    if (driving) {
-        std::array<int32_t, 3> delta;
-        for (unsigned i = 0; i < delta.size(); ++i)
-            delta[i] = int32_t(adc_driver.getRawAdcValue(static_cast<libecu::PwmChannel>(i))) - zero_counts[i];
-        current = ihm08::checkCurrents(foc && !priming ? foc_window.validPhases() : 7U, delta, CURRENT_TRIP_COUNTS);
-        if (current == ihm08::CurrentFrame::Overcurrent) trip(OVERCURRENT);
-        if (current == ihm08::CurrentFrame::NoPair) trip(ADC_FAILURE);
-    }
     // This still runs if SysTick is lost: no drive on an uninitialized or stale
     // auxiliary frame. Its timestamp is the scan launch, not DMA collection.
     if (!adc_driver.regularFresh(time_us())) trip(ADC_FAILURE);
@@ -273,13 +262,8 @@ extern "C" void board_adc_interrupt() {
     }
     if (pwm_driver.faulted() && controller->getDriveMode() != libecu::DriveMode::NEUTRAL)
         controller->setDriveMode(libecu::DriveMode::NEUTRAL);
-    if (unsigned(current) < 3) controller->setCurrentReconstructedPhase(unsigned(current));
-    if (!priming && controller->pwmInterruptHandler() && console->wantsCurrentSample()) {
+    if (controller->pwmInterruptHandler() && console->wantsCurrentSample()) {
         console->captureCurrentSample(controller->io());
-    }
-    if (foc) {
-        const ihm08::FocSampleWindow::Compares next{TIM1->CCR1, TIM1->CCR2, TIM1->CCR3};
-        foc_window.prepare(next, (TIM1->CR1 & TIM_CR1_DIR) != 0);
     }
     if (pwm_driver.phase_capture.pending()) adc_driver.capturePhaseGains(pwm_driver.phase_capture);
     const uint32_t cycles = DWT->CYCCNT - started;
@@ -309,8 +293,7 @@ extern "C" void board_adc_interrupt() {
     // Include recorder bookkeeping in the existing whole-frame guard. The
     // reported body/peak observations above end before this bookkeeping.
     const bool overrun = DWT->CYCCNT - started >=
-                          SystemCoreClock / libecu::ActiveTiming::CURRENT_HZ ||
-                          (ADC1->SR & (ADC_SR_JEOC | (foc ? ADC_SR_JSTRT : 0U)));
+                         SystemCoreClock / libecu::ActiveTiming::CURRENT_HZ || (ADC1->SR & ADC_SR_JEOC);
     if (record && overrun) ++f410_timing_capture.overruns;
     if (overrun) {
         ++f410_diagnostics.overruns;

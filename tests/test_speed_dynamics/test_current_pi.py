@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 def simulate(peak_nm):
     env = dict(os.environ, DYNAMICS_PORT="STM32F410", SPEED_PI_HZ="1000", NUMERIC_PROFILE="fixed")
     output = subprocess.check_output(
-        ["sh", HERE / "run.sh", "--current-pi", str(peak_nm), ".549775", "516.792", ".549775", "8.074875"],
+        ["sh", HERE / "run.sh", "--current-pi", str(peak_nm), ".549775", "516.792", ".008590234375", "8.074875"],
         text=True, env=env)
     return list(csv.DictReader(io.StringIO(output)))
 
